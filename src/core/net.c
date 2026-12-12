@@ -38,7 +38,7 @@ static void share_start(void) {
   f_share_setopt(sh, CURLSHOPT_LOCKFUNC, share_lock); f_share_setopt(sh, CURLSHOPT_UNLOCKFUNC, share_unlock);
   f_share_setopt(sh, CURLSHOPT_SHARE, CURL_LOCK_DATA_DNS); f_share_setopt(sh, CURLSHOPT_SHARE, CURL_LOCK_DATA_SSL_SESSION);
   unsigned ver = 0; const char *vs = "?", *ssl = "?"; if (f_version_info) { curl_version_info_data *v = f_version_info(CURLVERSION_NOW); if (v) { ver = v->version_num; vs = v->version; ssl = v->ssl_version ? v->ssl_version : "?"; } }
-  int conn = ver >= 0x074400 && f_share_setopt(sh, CURLSHOPT_SHARE, CURL_LOCK_DATA_CONNECT) == CURLSHE_OK;
+  int conn = 0; /* (never the connections: "It is not supported to share connections between multiple concurrent threads" (libcurl, CURLSHOPT_SHARE), and every worker here runs at once. Shared, they crashed inside libcurl and the TLS library (webOS 1.1.1 and 1.2.0 reports, null reads at 0x1c and 0x1a0). Each worker's own handle keeps its own connections; DNS and TLS sessions stay shared, with the locks) */ (void)ver;
   shareH = sh; fprintf(stderr, "[net] libcurl %s (%s): one cache of TLS sessions and DNS%s for every thread\n", vs, ssl, conn ? ", and of connections," : "");
 }
 static char caPath[1024];
@@ -69,16 +69,18 @@ typedef struct Req {
   int status; unsigned char *body; size_t len, cap; int cancelled, done;
   int size; double total;  /* net_size: only the headers are read */
   int file;                /* net_file: url is a local path */
+  double startMs;          /* when a worker took it (monotonic ms): net_running_ms */
   struct Req *next;
 } Req;
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
-static Req *queue, *queueTail, *slowQ, *slowTail, *finished, *inflight[8], *fqueue, *fqueueTail;
+static Req *queue, *queueTail, *slowQ, *slowTail, *finished, *inflight[11], *fqueue, *fqueueTail;
 static pthread_cond_t slowCv = PTHREAD_COND_INITIALIZER;
 static pthread_cond_t fcv = PTHREAD_COND_INITIALIZER;
 static unsigned nextId = 1; static int npending;
-#define WORKERS 8   /* 0-4 take the quick requests (catalogs, details, the account); 5-7 the slow ones (stream addons, up to
-                       45 s each): details never wait behind a debrid addon thinking */
+#define WORKERS 11  /* 0-4 take the quick requests (catalogs, details, the account); 5-10 the slow ones (stream addons, up to
+                       60 s each): details never wait behind a debrid addon thinking. Six, not three: the official apps ask
+                       every stream addon at once, and three made the fourth addon onward wait behind the slow ones */
 #define SLOW0 5
 
 static size_t on_data(char *p, size_t s, size_t n, void *ud) {
@@ -179,8 +181,8 @@ static void perform(Req *r) {
   int keep; CURL *c = thread_handle(&keep); if (!c) { r->status = 0; return; }
   struct curl_slist *hs = NULL;
   f_easy_setopt(c, CURLOPT_URL, r->url); f_easy_setopt(c, CURLOPT_WRITEFUNCTION, on_data); f_easy_setopt(c, CURLOPT_WRITEDATA, r); struct curl_slist *pin = ts_pin(c, r->url);
-  f_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L); f_easy_setopt(c, CURLOPT_MAXREDIRS, 8L); f_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
-  f_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, 8000L); f_easy_setopt(c, CURLOPT_TIMEOUT_MS, r->timeoutMs > 0 ? r->timeoutMs : 20000L);
+  f_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L); f_easy_setopt(c, CURLOPT_MAXREDIRS, 10L); f_easy_setopt(c, CURLOPT_NOSIGNAL, 1L); /* (10: as the official Android app) */
+  f_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, r->timeoutMs > 20000 ? 15000L : 8000L); f_easy_setopt(c, CURLOPT_TIMEOUT_MS, r->timeoutMs > 0 ? r->timeoutMs : 20000L); /* (a slow request, a stream addon waking a sleeping host: 15 s to connect) */
   f_easy_setopt(c, CURLOPT_USERAGENT, ua()); if (!r->size) f_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, "");
   if (caPath[0]) f_easy_setopt(c, CURLOPT_CAINFO, caPath);
   if (r->size) { f_easy_setopt(c, CURLOPT_TIMEOUT_MS, 10000L); f_easy_setopt(c, CURLOPT_HEADERFUNCTION, on_header); f_easy_setopt(c, CURLOPT_HEADERDATA, r); f_easy_setopt(c, CURLOPT_WRITEFUNCTION, on_size_data); hs = f_slist_append(hs, "Range: bytes=0-0"); }
@@ -197,7 +199,7 @@ static void perform(Req *r) {
   thread_handle_done(c, keep); if (hs) f_slist_free_all(hs); if (pin) f_slist_free_all(pin);
 }
 static void parse_body(Req *r) {
-  if (r->body && r->len > 1 && r->len < 16u * 1024 * 1024 && r->status >= 200 && r->status < 300) { const unsigned char *b = r->body; while (*b == ' ' || *b == '\n' || *b == '\r' || *b == '\t') b++; if (*b == '{' || *b == '[') r->json = cJSON_ParseWithLength((const char *)r->body, r->len); }
+  if (r->body && r->len > 1 && r->len < 16u * 1024 * 1024 && r->status >= 200 && r->status < 300) { const unsigned char *b = r->body; if (b[0] == 0xef && b[1] == 0xbb && b[2] == 0xbf) b += 3; /* (a UTF-8 byte-order mark, as some scrapers send: the browser drops it) */ while (*b == ' ' || *b == '\n' || *b == '\r' || *b == '\t') b++; if (*b == '{' || *b == '[') r->json = cJSON_ParseWithLength((const char *)r->body, r->len); }
 }
 /* disk copies get a thread of their own: behind six stream addons (45 s each) a cached title page would wait as long */
 static void *file_worker(void *arg) { plat_thread_background(5);
@@ -231,7 +233,7 @@ static void *worker(void *arg) { plat_thread_background(5);
     pthread_mutex_lock(&mu);
     if (slot >= SLOW0) while (!slowQ) pthread_cond_wait(&slowCv, &mu); else while (!queue) pthread_cond_wait(&cv, &mu);
     Req *r; if (slot >= SLOW0) { r = slowQ; slowQ = r->next; if (!slowQ) slowTail = NULL; } else { r = queue; queue = r->next; if (!queue) queueTail = NULL; }
-    r->next = NULL; inflight[slot] = r;
+    r->next = NULL; inflight[slot] = r; { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); r->startMs = ts.tv_sec * 1e3 + ts.tv_nsec / 1e6; }
     pthread_mutex_unlock(&mu);
     if (!r->cancelled) { perform(r);
       /* a JSON answer is parsed here, off the drawing thread (catalogs, metadata, streams: tens of ms each on a TV) */
@@ -269,6 +271,7 @@ static void ssl_locks(void) {
 }
 #endif
 int net_init(const char *ca) {
+  static int done; if (done) return 1; done = 1; /* (once: the crash report may start it early, before the window) */
   (void)ua(); /* made once here, before any worker thread reads it */
   if (!resolve()) return 0;
 #ifndef SB_MAC
@@ -325,6 +328,11 @@ void net_cancel(unsigned id) {
   pthread_mutex_unlock(&mu);
 }
 int net_pending(void) { return npending; }
+int net_running_ms(unsigned id) {
+  int ms = -1; struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); double now = ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
+  pthread_mutex_lock(&mu);
+  for (int i = 0; i < WORKERS; i++) if (inflight[i] && inflight[i]->id == id) { ms = (int)(now - inflight[i]->startMs); break; }
+  pthread_mutex_unlock(&mu); return ms; }
 /* parsed answers are freed on a thread of their own: deleting a catalog's tree (thousands of small blocks, made by a
    worker) took 10-25 ms of a frame on the TV */
 typedef struct JF { cJSON *j; struct JF *next; } JF;
@@ -379,6 +387,22 @@ unsigned char *net_fetch_sync_hdr(const char *url, const char *hdr, size_t *len,
   return r.body;
 }
 
+/* a POST that blocks (its own handle, nothing shared with the other requests): for the crash report, which may run
+   before the app's own requests start. The status (0: no answer); nothing is kept of the answer */
+int net_post_sync(const char *url, const char *const *headers, const void *body, size_t len, int timeoutMs) {
+  if (!f_easy_init) return 0; CURL *c = f_easy_init(); if (!c) return 0;
+  struct curl_slist *hs = NULL; for (int i = 0; headers && headers[i]; i++) hs = f_slist_append(hs, headers[i]);
+  Req r; memset(&r, 0, sizeof r);
+  f_easy_setopt(c, CURLOPT_URL, url); f_easy_setopt(c, CURLOPT_POST, 1L); f_easy_setopt(c, CURLOPT_POSTFIELDS, body); f_easy_setopt(c, CURLOPT_POSTFIELDSIZE, (long)len);
+  if (hs) f_easy_setopt(c, CURLOPT_HTTPHEADER, hs);
+  f_easy_setopt(c, CURLOPT_WRITEFUNCTION, on_data); f_easy_setopt(c, CURLOPT_WRITEDATA, &r); f_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+  f_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, 6000L); f_easy_setopt(c, CURLOPT_TIMEOUT_MS, (long)timeoutMs); f_easy_setopt(c, CURLOPT_USERAGENT, ua());
+  if (caPath[0]) f_easy_setopt(c, CURLOPT_CAINFO, caPath);
+  CURLcode rc = f_easy_perform(c); long code = 0; f_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
+  f_easy_cleanup(c); if (hs) f_slist_free_all(hs); free(r.body);
+  return rc == CURLE_OK ? (int)code : 0;
+}
+
 /* ---- a download read as it arrives (worker threads only: it blocks) ---------------------------- */
 typedef struct { NetSink sink; void *ud; int stopped; } StreamCtx;
 static size_t stream_data(char *p, size_t s, size_t n, void *ud) { StreamCtx *x = ud; if (!x->sink((const unsigned char *)p, s * n, x->ud)) { x->stopped = 1; return 0; } return s * n; }
@@ -403,7 +427,9 @@ typedef struct { NetHdrSink hs; NetSink sink; void *ud; int stopped; } PipeCtx;
 static size_t pipe_hdr(char *p, size_t s, size_t n, void *ud) { PipeCtx *x = ud; size_t l = s * n; char line[1024]; size_t k = l < sizeof line - 1 ? l : sizeof line - 1; memcpy(line, p, k); line[k] = 0; x->hs(line, x->ud); return l; }
 static size_t pipe_data(char *p, size_t s, size_t n, void *ud) { PipeCtx *x = ud; if (!x->sink((const unsigned char *)p, s * n, x->ud)) { x->stopped = 1; return 0; } return s * n; }
 static int pipe_poll(void *ud, curl_off_t a, curl_off_t b, curl_off_t c, curl_off_t d) { (void)a; (void)b; (void)c; (void)d; PipeCtx *x = ud; if (!x->sink(NULL, 0, x->ud)) { x->stopped = 1; return 1; } return 0; }
-int net_pipe_sync(const char *url, const char *headers, int head, NetHdrSink hs, NetSink sink, void *ud, int stallSec) {
+int net_pipe_sync(const char *url, const char *headers, int head, NetHdrSink hs, NetSink sink, void *ud, int stallSec) { return net_pipe_sync_ct(url, headers, head, hs, sink, ud, stallSec, 10000); }
+/* the same with its own connect time (a live channel's check: 3 s, so one server that hangs does not use the whole search) */
+int net_pipe_sync_ct(const char *url, const char *headers, int head, NetHdrSink hs, NetSink sink, void *ud, int stallSec, long connectMs) {
   if (!f_easy_init && !resolve()) return 0;
   CURL *c = f_easy_init(); if (!c) return 0;
   PipeCtx x = { hs, sink, ud, 0 }; struct curl_slist *sl = NULL;
@@ -412,7 +438,7 @@ int net_pipe_sync(const char *url, const char *headers, int head, NetHdrSink hs,
   f_easy_setopt(c, CURLOPT_WRITEFUNCTION, pipe_data); f_easy_setopt(c, CURLOPT_WRITEDATA, &x);
   f_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, pipe_poll); f_easy_setopt(c, CURLOPT_XFERINFODATA, &x); f_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
   f_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L); f_easy_setopt(c, CURLOPT_MAXREDIRS, 8L); f_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
-  f_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, 10000L); f_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 1L); f_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, (long)(stallSec > 0 ? stallSec : 60));
+  f_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, connectMs > 0 ? connectMs : 10000L); f_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 1L); f_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, (long)(stallSec > 0 ? stallSec : 60));
   f_easy_setopt(c, CURLOPT_USERAGENT, "Mozilla/5.0 (Web0S; Linux) StremioOrigin"); /* a User-Agent among the headers replaces it */
   if (head) f_easy_setopt(c, CURLOPT_NOBODY, 1L);
   if (sl) f_easy_setopt(c, CURLOPT_HTTPHEADER, sl);
@@ -492,7 +518,7 @@ static size_t multi_hdr(char *p, size_t s, size_t n, void *ud) { MultiCtx *m = u
   int code; if (sscanf(line, "HTTP/%*s %d", &code) == 1) { m->status = code; m->ctype[0] = 0; m->len = 0; }
   else if (!strncasecmp(line, "content-type:", 13)) { char *v = line + 13; while (*v == ' ') v++; size_t vl = strcspn(v, "\r\n"); if (vl >= sizeof m->ctype) vl = sizeof m->ctype - 1; memcpy(m->ctype, v, vl); m->ctype[vl] = 0; }
   return l; }
-static size_t multi_data(char *p, size_t s, size_t n, void *ud) { MultiCtx *m = ud; size_t add = s * n; if (m->status != 206) return add; if (m->len + (long)add > m->max) return 0;
+static size_t multi_data(char *p, size_t s, size_t n, void *ud) { MultiCtx *m = ud; size_t add = s * n; if (m->status == 200) return 0; /* (the whole file instead of the ranges: stopped at once, it was read until the time ran out) */ if (m->status != 206) return add; if (m->len + (long)add > m->max) return 0;
   if (m->len + (long)add > m->cap) { long nc = (m->len + (long)add) * 2; if (nc > m->max) nc = m->max; unsigned char *q = realloc(m->buf, nc); if (!q) return 0; m->buf = q; m->cap = nc; } memcpy(m->buf + m->len, p, add); m->len += add; return add; }
 static unsigned char *mem_find(unsigned char *h, long hn, const char *nd, long nn) { for (long i = 0; i + nn <= hn; i++) if (h[i] == (unsigned char)nd[0] && !memcmp(h + i, nd, nn)) return h + i; return NULL; }
 int net_range_multi(NetRange *h, const char *url, const long long *st, const long *ln, int n, unsigned char **parts, long *plen, int *httpStatus, int timeoutMs) {
@@ -507,7 +533,7 @@ int net_range_multi(NetRange *h, const char *url, const long long *st, const lon
     f_easy_setopt(c, CURLOPT_USERAGENT, "Mozilla/5.0 (Web0S; Linux) StremioOrigin"); f_easy_setopt(c, CURLOPT_TCP_KEEPALIVE, 1L); if (caPath[0]) f_easy_setopt(c, CURLOPT_CAINFO, caPath);
     CURLcode rc = f_easy_perform(c); if (pin) { f_easy_setopt(c, CURLOPT_RESOLVE, (struct curl_slist *)NULL); f_slist_free_all(pin); }
     if (httpStatus) *httpStatus = m.status;
-    if (direct && !pass && (rc != CURLE_OK || (m.status >= 400 && m.status != 416 && m.status != 429))) { free(m.buf); led_drop(url); free(h->eff); h->eff = NULL; direct = 0; continue; } /* (where the link led stopped answering: through the link again) */
+    if (direct && !pass && ((rc != CURLE_OK && !(rc == CURLE_WRITE_ERROR && m.status == 200)) || (m.status >= 400 && m.status != 416 && m.status != 429))) { free(m.buf); led_drop(url); free(h->eff); h->eff = NULL; direct = 0; continue; } /* (where the link led stopped answering: through the link again) */
     if (m.status == 429 || m.status == 503) { free(m.buf); free(rg); return NR_BUSY; }
     if (rc == CURLE_OPERATION_TIMEDOUT) { free(m.buf); free(rg); return NR_TIMEOUT; }
     if (rc != CURLE_OK && !(rc == CURLE_WRITE_ERROR && m.status != 206)) { free(m.buf); free(rg); return NR_NET; }

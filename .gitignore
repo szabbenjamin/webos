@@ -2,3 +2,4 @@ build/
 dist/
 *.o
 .DS_Store
+tools/crashrelay/.wrangler/

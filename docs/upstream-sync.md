@@ -1,8 +1,32 @@
-# Upstream integration — 1.1.1
+# Upstream integration — 1.2.1
+
+The local TV branch `tv-1.2.1` merges upstream tag `v1.2.1` (`e1e99aa`) with
+`hu-language` (`336d720`) and the remaining subtitle sync fix from `subs-cp1250`.
+The original PR branches remain separate.
+
+- Hungarian retains all 1,168 previous translations. The 221 new entries bring
+  the total to 1,389 across 73 files. The logs and USB dictionaries combine both
+  revisions. Duplicate values and placeholders agree. The literal genre separator
+  `, ` uses the default punctuation. Check both object and string items in
+  `assets/whatsnew.json` when reviewing future releases.
+- Upstream now hides the pointer after five seconds via
+  `SDL_webOSCursorVisibility` when available. The target LG reports this function
+  at runtime. Keep the upstream handling for older SDL versions. The previous
+  cursor sleep hint is historical.
+- Automatic sync passes the reference subtitle language into `subs_parse_body`.
+  It normalizes the language before decoding, so Hungarian Windows-1250 text
+  keeps ő and ű even when byte detection is ambiguous. Unknown languages still
+  use detection. Run `bash tests/subs-lang/run.sh` with SDL2 headers and zlib.
+- The ARM package uses the two shared libraries from the SHA-256 verified
+  official 1.2.1 IPK. Local builds without keys.env lack bundled Trakt and TMDB
+  credentials, the crash relay and encrypted SBX account entries. A stock update
+  can replace the local translations and sync patch.
+
+## Historical notes for 1.1.1
 
 Base: `stremio-origin/webos` tag `v1.1.1` (`911e61a`), integrated on 2026-11-17.
 
-## Hungarian branch (PR #26)
+### Hungarian branch (PR #26)
 
 Since 1.1.0, upstream ships its own Hungarian translation, together with
 playback-language recognition, language options, trailer captions, ratings and MKV
@@ -44,7 +68,7 @@ To check after the next upstream sync:
 2. No key appears in two `hu*.json` files with different values.
 3. New upstream values follow the glossary above.
 
-## Pointer branch (PR #27)
+### Pointer branch (PR #27)
 
 Based on the Hungarian branch. Upstream now sets the same 5000 ms webOS SDL cursor
 hint before SDL starts. Keep one setting only, alongside upstream's updated pointer

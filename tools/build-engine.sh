@@ -2,7 +2,7 @@
 # Builds the torrent engine library the app loads when a torrent is first played:
 #   tools/build-engine.sh webos  -> build/webos/libsbengine.so     (ARMv7 soft-float, glibc, libc++ inside)
 #   tools/build-engine.sh mac    -> build/mac/libsbengine.dylib    (the Mac preview)
-# Engine: github.com/NuvioMedia/nuvio-engine (GPL-3.0) at a pinned commit, libtorrent 2.0.12, Boost
+# Engine: the torrent engine (its source and licence in the README's Credits) at a pinned commit, libtorrent 2.0.12, Boost
 # 1.86, plus tools/engine/engine.patch (streaming window that frees far pieces from flash, live rate
 # limits, verified pieces served from disk in 256 KB reads, no UPnP/NAT-PMP, a window that scales down to
 # 24 MB and can change while playing, libtorrent settings by name, payload deleted with its torrent). No OpenSSL: peer encryption works,

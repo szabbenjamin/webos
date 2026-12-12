@@ -5,7 +5,7 @@
 #include "core/stremio.h"
 typedef struct { double s, e; char *t; } Cue;
 int  subs_parse(const char *txt, Cue **out);   /* returns the count; free with subs_free */
-int  subs_parse_body(const unsigned char *body, size_t len, Cue **out); /* a raw gzip body is unpacked first; UTF-16 / a Windows code page become UTF-8 */
+int  subs_parse_body(const unsigned char *body, size_t len, const char *lang, Cue **out); /* a raw gzip body is unpacked first; UTF-16 / a Windows code page become UTF-8; lang accepts any code, NULL when unknown */
 /* a subtitle file fetched and read on a thread of its own; the answer comes through subs_pump() on the main thread.
    status: HTTP status (0 = network failure); cues are the callback's (free with subs_free), n = 0 when nothing was readable */
 void subs_load(const char *url, void (*cb)(int status, Cue *cues, int n, void *ud), void *ud);
