@@ -1,0 +1,1306 @@
+/* global IPTV_CONFIG */
+(function () {
+  'use strict';
+
+  var cfg = window.IPTV_CONFIG || {};
+  var base = (cfg.base || '').replace(/\/$/, '');
+  var userData = '/api/accounts/users/me/app-data/';
+  var requestKey = userData + 'lg_dispatcharr_timeshift_req/';
+  var bufferKey = userData + 'lg_dispatcharr_timeshift/';
+  var recordings = '/api/channels/recordings/';
+  var $ = function (id) { return document.getElementById(id); };
+  var video = $('video');
+  var channels = [];
+  var epgById = {};
+  var currentChannel;
+  var tab = 'live';
+  var day = 0;
+  var generation = 0;
+  var liveGuide;
+  var liveGuideTimer;
+  var playSession;
+  var overlayTimer;
+  var scheduleRequest;
+  var previousFocus;
+  var accessToken;
+  var accessUntil = 0;
+  var loginPending;
+  var leaseWrite = Promise.resolve();
+  var recordingList = [];
+  var recordingsByChannel = Object.create(null);
+  var recordingsPending;
+  var savePending = false;
+  var channelDigits = '';
+  var digitTimer;
+
+  function http(method, path, body, token) {
+    return new Promise(function (resolve, reject) {
+      var xhr = new XMLHttpRequest();
+      xhr.open(method, base + path);
+      xhr.timeout = 14000;
+      if (token) xhr.setRequestHeader('Authorization', 'Bearer ' + token);
+      if (body !== undefined) xhr.setRequestHeader('Content-Type', 'application/json');
+      xhr.onload = function () {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          try { resolve(xhr.responseText ? JSON.parse(xhr.responseText) : null); }
+          catch (error) { reject(new Error('Érvénytelen szerverválasz.')); }
+          return;
+        }
+        var error = new Error('A Dispatcharr válasza: ' + xhr.status + '.');
+        error.status = xhr.status;
+        reject(error);
+      };
+      xhr.onerror = xhr.ontimeout = function () { reject(new Error('A Dispatcharr nem érhető el.')); };
+      xhr.send(body === undefined ? null : JSON.stringify(body));
+    });
+  }
+
+  function token() {
+    if (accessToken && Date.now() < accessUntil) return Promise.resolve(accessToken);
+    if (loginPending) return loginPending;
+    var refresh = localStorage.getItem('dispatcharrRefresh');
+    function login() {
+      return http('POST', '/api/accounts/token/', { username: cfg.username, password: cfg.password });
+    }
+    loginPending = (refresh ? http('POST', '/api/accounts/token/refresh/', { refresh: refresh })
+      .catch(function (error) { if (error.status === 401) return login(); throw error; }) : login())
+      .then(function (data) {
+        if (data.refresh) localStorage.setItem('dispatcharrRefresh', data.refresh);
+        accessToken = data.access;
+        accessUntil = Date.now() + 25 * 60000;
+        loginPending = null;
+        return accessToken;
+      }, function (error) { loginPending = null; throw error; });
+    return loginPending;
+  }
+
+  function api(method, path, body) {
+    return token().then(function (value) {
+      return http(method, path, body, value).catch(function (error) {
+        if (error.status !== 401) throw error;
+        accessUntil = 0;
+        return token().then(function (newValue) { return http(method, path, body, newValue); });
+      });
+    });
+  }
+
+  function allRows(path) {
+    return api('GET', path).then(function (data) {
+      if (Array.isArray(data)) return data;
+      if (!data.next) return data.results;
+      var next = document.createElement('a');
+      next.href = data.next;
+      return allRows(next.pathname + next.search).then(function (rest) { return data.results.concat(rest); });
+    });
+  }
+
+  function applyRecordings(list) {
+    recordingList = list;
+    recordingsByChannel = Object.create(null);
+    var now = Date.now();
+    list.forEach(function (recording) {
+      var meta = recording.custom_properties || {};
+      var end = Date.parse(recording.end_time);
+      var state = meta.status;
+      if ((!state || state === 'scheduled') && !meta.file_url && end > now) state = 'scheduled';
+      else if (state !== 'recording') return;
+      var channel = recording.channel;
+      if (!recordingsByChannel[channel]) recordingsByChannel[channel] = [];
+      recordingsByChannel[channel].push({
+        recording: recording,
+        state: state,
+        programme: meta.program || {},
+        start: Date.parse(recording.start_time),
+        end: end
+      });
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-channel]'), function (element) {
+      markChannelRecording(element, element.getAttribute('data-channel'));
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-program]'), function (element) {
+      markProgrammeRecording(element, currentChannel.id, element.programme);
+    });
+    var shortcut = $('detail-recording-start');
+    if (shortcut && shortcut.channel) updateRecordingStart(shortcut, shortcut.channel, shortcut.programme);
+    markPlayerRecordings();
+  }
+
+  function loadRecordings() {
+    if (recordingsPending) return recordingsPending;
+    recordingsPending = allRows(recordings).then(function (list) {
+      recordingsPending = null;
+      applyRecordings(list);
+      return list;
+    }, function (error) {
+      recordingsPending = null;
+      throw error;
+    });
+    return recordingsPending;
+  }
+
+  function pollRecordings() {
+    if (!document.hidden && !savePending) loadRecordings().catch(function () {});
+  }
+
+  function setRecordingBadge(element, state) {
+    var badge = element.querySelector('.recording-badge');
+    if (!state) {
+      if (badge) element.removeChild(badge);
+      return;
+    }
+    if (!badge) {
+      badge = document.createElement('span');
+      badge.className = 'recording-badge';
+      badge.setAttribute('role', 'img');
+      element.insertBefore(badge, element.firstChild);
+    }
+    if (badge.getAttribute('data-state') !== state) {
+      badge.setAttribute('data-state', state);
+      badge.setAttribute('aria-label', state === 'recording' ? 'Felvétel folyamatban' : 'Felvétel ütemezve');
+    }
+  }
+
+  function markChannelRecording(element, channelId) {
+    var active = (recordingsByChannel[channelId] || []).some(function (recording) {
+      return recording.state === 'recording';
+    });
+    setRecordingBadge(element, active ? 'recording' : '');
+  }
+
+  function programmeRecordingState(recording, programme, now) {
+    var start = Date.parse(programme.start_time);
+    var end = Date.parse(programme.end_time);
+    var saved = recording.programme;
+    var sameProgramme = saved.id != null && String(saved.id) === String(programme.id);
+    var sameSlot = Date.parse(saved.start_time) === start && Date.parse(saved.end_time) === end;
+    if (sameProgramme || sameSlot) return recording.state;
+    if (saved.id == null && recording.start < end && recording.end > start) {
+      return recording.state === 'recording' && start <= now && now < end ? 'recording' : 'scheduled';
+    }
+    return '';
+  }
+
+  function markProgrammeRecording(element, channelId, programme) {
+    var state = '';
+    if (programme) {
+      var now = Date.now();
+      (recordingsByChannel[channelId] || []).some(function (recording) {
+        state = programmeRecordingState(recording, programme, now) || state;
+        return state === 'recording';
+      });
+    }
+    setRecordingBadge(element, state);
+  }
+
+  function recordingTitle(recording, fallback) {
+    var meta = recording.custom_properties || {};
+    return meta.title || (meta.program || {}).title || fallback;
+  }
+
+  function playerRecordingMessage(text) {
+    $('record-status').hidden = !text;
+    $('record-status').textContent = text;
+  }
+
+  function openRecordingStart(button, recording, title) {
+    if (button.recordingPending) return;
+    var session = playSession;
+    var minimized = session && session.minimized;
+    var started = Date.now();
+    var status = button.id === 'recording-start' ? playerRecordingMessage : message;
+    button.recordingPending = true;
+    status('Felvétel betöltése…');
+
+    function active() {
+      return playSession === session && (!session || session.minimized === minimized) &&
+        document.body.contains(button) && $('modal').hidden;
+    }
+
+    function check() {
+      if (!active()) { button.recordingPending = false; return; }
+      api('HEAD', recordings + recording.id + '/hls/index.m3u8').then(function () {
+        button.recordingPending = false;
+        if (active()) {
+          status('');
+          playRecording(recording, title, true);
+        }
+      }, function (error) {
+        if (active() && error.status === 404 && Date.now() - started < 15000) {
+          setTimeout(check, 1000);
+          return;
+        }
+        button.recordingPending = false;
+        if (active()) status(error.status === 404 ? 'A felvétel még nem játszható le.' : error.message);
+      });
+    }
+
+    check();
+  }
+
+  function updateRecordingStart(button, channel, programme) {
+    var now = Date.now();
+    var match;
+    (recordingsByChannel[channel.id] || []).forEach(function (item) {
+      if (item.state !== 'recording' || !(item.recording.custom_properties || {}).file_url) return;
+      if (programme && programmeRecordingState(item, programme, now) !== 'recording') return;
+      if (!match || item.start < match.start) match = item;
+    });
+    var wasFocused = document.activeElement === button;
+    button.hidden = !match;
+    button.onclick = match ? function () {
+      var title = recordingTitle(match.recording, (programme && programme.title) || channel.name);
+      openRecordingStart(button, match.recording, title);
+    } : null;
+    if (!match && wasFocused) {
+      focus(button.id === 'recording-start' ? $('record') : $('detail').querySelector('[data-program]') || $('manual'));
+    }
+  }
+
+  function markPlayerRecordings() {
+    if (!playSession || !playSession.channel) return;
+    var programme = playSession.programme && playSession.programme.entry;
+    markChannelRecording($('player-title'), playSession.channel);
+    markChannelRecording($('record'), playSession.channel);
+    markProgrammeRecording($('programme-title'), playSession.channel, programme);
+    updateRecordingStart($('recording-start'), playSession.liveChannel, programme);
+  }
+
+  function loadSources() {
+    if (!cfg.playlist) return Promise.resolve(Object.create(null));
+    return new Promise(function (resolve) {
+      var xhr = new XMLHttpRequest();
+      xhr.open('GET', cfg.playlist);
+      xhr.timeout = 3500;
+      var sources = Object.create(null);
+      xhr.onload = function () {
+        if (xhr.status === 200) {
+          var source;
+          xhr.responseText.split(/\r?\n/).forEach(function (line, index) {
+            line = line.trim();
+            if (line.indexOf('#EXTINF:') === 0) {
+              var match = /\btvg-id="([^"]+)"/i.exec(line);
+              source = match && !sources[match[1]] ? { index: index } : null;
+              if (source) sources[match[1]] = source;
+            } else if (line && line.charAt(0) !== '#') {
+              if (source && /^https?:\/\/[^\s]+\.m3u8(?:[?#][^\s]*)?$/i.test(line)) source.url = line;
+              source = null;
+            }
+          });
+        }
+        resolve(sources);
+      };
+      xhr.onerror = xhr.ontimeout = function () { resolve(sources); };
+      xhr.send();
+    });
+  }
+
+  function orderChannels(list, sources) {
+    function sourceIndex(channel) {
+      var source = sources[channel.tvg_id];
+      return source ? source.index : Infinity;
+    }
+    function importId(channel) { return (channel.streams || [])[0] || Infinity; }
+    list.sort(function (a, b) {
+      return sourceIndex(a) - sourceIndex(b) || importId(a) - importId(b) || a.channel_number - b.channel_number;
+    });
+    list.forEach(function (channel, index) {
+      channel.number = index + 1;
+      var source = sources[channel.tvg_id];
+      if (source && channel.streams && channel.streams.length === 1) channel.directUrl = source.url;
+    });
+    return list;
+  }
+
+  function message(text) { $('message').textContent = text || ''; }
+  function errorMessage(error) { message(error.message); }
+  function row(parent, title, caption, action) {
+    var button = document.createElement('button');
+    button.className = 'row';
+    button.textContent = title;
+    if (caption) {
+      var small = document.createElement('small');
+      small.textContent = caption;
+      button.appendChild(small);
+    }
+    button.onclick = action;
+    parent.appendChild(button);
+    return button;
+  }
+
+  function focus(element) { if (element && !element.hidden) element.focus(); }
+  function startOfDay(offset) {
+    var date = new Date();
+    date.setHours(0, 0, 0, 0);
+    date.setDate(date.getDate() + offset);
+    return date;
+  }
+
+  function dateLabel(date, options) { return date.toLocaleString('hu-HU', options); }
+  function clock(date) { return dateLabel(new Date(date), { hour: '2-digit', minute: '2-digit' }); }
+  function programTime(program) { return clock(program.start_time) + ' – ' + clock(program.end_time); }
+  function programmeGrid(from, to) {
+    var path = '/api/epg/grid/?start=' + encodeURIComponent(from.toISOString()) + '&end=' + encodeURIComponent(to.toISOString());
+    return api('GET', path).then(function (result) { return result.data; });
+  }
+
+  function channelEpgId(channel) {
+    return epgById[channel.effective_epg_data_id || channel.epg_data_id];
+  }
+
+  function liveProgrammeGrid() {
+    var now = Date.now();
+    if (liveGuide && now < liveGuide.expires) return liveGuide.entries;
+    var guide = { expires: now + 60000 };
+    liveGuide = guide;
+    guide.entries = programmeGrid(new Date(now), new Date(now + 4 * 3600000)).catch(function (error) {
+      if (liveGuide === guide) liveGuide = null;
+      throw error;
+    });
+    return guide.entries;
+  }
+
+  function currentProgramme(entries, epgId, now) {
+    var programme;
+    entries.forEach(function (entry) {
+      if (entry.tvg_id !== epgId) return;
+      var start = Date.parse(entry.start_time);
+      var end = Date.parse(entry.end_time);
+      if (start <= now && now < end && (!programme || start > programme.start)) {
+        programme = { entry: entry, start: start, end: end };
+      }
+    });
+    return programme;
+  }
+
+  function programmeRow(container, programme, caption, channel, action) {
+    var button = row(container, programme.title || 'Műsor', caption, action);
+    button.setAttribute('data-program', programme.id);
+    button.programme = programme;
+    markProgrammeRecording(button, channel.id, programme);
+    return button;
+  }
+
+  function renderLiveGuide(channel, container, shortcut, request) {
+    var epgId = channelEpgId(channel);
+    function updateShortcut(programme) {
+      shortcut.channel = channel;
+      shortcut.programme = programme;
+      updateRecordingStart(shortcut, channel, programme);
+    }
+    if (!epgId) {
+      container.textContent = 'Ehhez a csatornához nincs műsoradat.';
+      updateShortcut();
+      return;
+    }
+
+    function refreshAfter(delay) {
+      if ($('library').hidden || document.hidden) return;
+      liveGuideTimer = setTimeout(function () { renderLiveGuide(channel, container, shortcut, request); }, delay);
+    }
+
+    liveProgrammeGrid().then(function (entries) {
+      if (request !== generation) return;
+      var now = Date.now();
+      var current = currentProgramme(entries, epgId, now);
+      var next;
+      var nextStart = Infinity;
+      entries.forEach(function (entry) {
+        if (entry.tvg_id !== epgId) return;
+        var start = Date.parse(entry.start_time);
+        if (start > now && start < nextStart) { next = entry; nextStart = start; }
+      });
+      var savedFocus = scheduleRequest && container.contains(scheduleRequest.focus);
+      var active = savedFocus ? scheduleRequest.focus : document.activeElement;
+      var restoreFocus = container.contains(active);
+      container.textContent = '';
+      var currentRow;
+      var nextRow;
+      if (current) {
+        currentRow = programmeRow(container, current.entry, 'Most adásban · ' + programTime(current.entry), channel,
+          function () { playLive(channel); });
+      } else container.textContent = 'Nincs adat az aktuális műsorról.';
+      if (next) {
+        nextRow = programmeRow(container, next, 'Következik · ' + programTime(next), channel,
+          function () { openSchedule(channel, next); });
+      }
+      updateShortcut(current && current.entry);
+      if (restoreFocus) {
+        var target = (nextRow && active.programme.id === next.id ? nextRow : currentRow) || nextRow || $('manual');
+        if (savedFocus) scheduleRequest.focus = target;
+        else focus(target);
+      }
+      var boundary = current ? Math.min(current.end, nextStart) : Math.min(now + 60000, nextStart);
+      refreshAfter(Math.max(1000, boundary - now));
+    }).catch(function () {
+      if (request !== generation) return;
+      container.textContent = 'A műsoradat nem érhető el.';
+      updateShortcut();
+      refreshAfter(60000);
+    });
+  }
+  function header(text) {
+    var heading = document.createElement('h1');
+    heading.textContent = text;
+    $('detail').appendChild(heading);
+    return heading;
+  }
+
+  function renderChannels(focusChannel) {
+    var container = $('channels');
+    container.textContent = '';
+    var selected;
+    channels.forEach(function (channel) {
+      var button = row(container, channel.number + '   ' + channel.name, '', function () {
+        if (tab === 'live') playLive(channel);
+        else {
+          markChannel(channel);
+          renderDetail(false);
+        }
+      });
+      button.onfocus = function () {
+        if (tab !== 'live' || currentChannel === channel) return;
+        markChannel(channel);
+        renderDetail(false);
+      };
+      button.setAttribute('data-channel', channel.id);
+      markChannelRecording(button, channel.id);
+      if (currentChannel === channel) { button.classList.add('selected'); selected = button; }
+    });
+    if (focusChannel) focus(selected || container.firstChild);
+  }
+
+  function markChannel(channel) {
+    currentChannel = channel;
+    var selected;
+    Array.prototype.forEach.call($('channels').children, function (item) {
+      var match = item.getAttribute('data-channel') === String(channel.id);
+      item.classList.toggle('selected', match);
+      if (match) selected = item;
+    });
+    return selected;
+  }
+
+  function selectTab(next, focusChannel) {
+    tab = next;
+    ['live', 'guide', 'dvr'].forEach(function (name) {
+      $(name + '-tab').classList.toggle('selected', name === next);
+    });
+    $('channels').hidden = next === 'dvr';
+    renderDetail(next === 'dvr');
+    if (focusChannel && next !== 'dvr') renderChannels(true);
+  }
+
+  function renderDetail(focusFirst) {
+    var section = $('detail');
+    var request = ++generation;
+    clearTimeout(liveGuideTimer);
+    section.textContent = '';
+    section.scrollTop = 0;
+    message('');
+    if (tab === 'dvr') {
+      header('Felvételek');
+      loadRecordings().then(function (list) {
+        if (request !== generation) return;
+        if (!list.length) { message('Még nincs felvétel.'); return; }
+        list.sort(function (a, b) { return new Date(b.start_time) - new Date(a.start_time); });
+        list.forEach(function (rec) {
+          var meta = rec.custom_properties || {};
+          var title = recordingTitle(rec, 'Felvétel');
+          var playable = Boolean(meta.file_url);
+          var state = { completed: 'Visszanézhető', recording: 'Felvétel folyamatban', failed: 'Sikertelen', cancelled: 'Lemondva' };
+          var label = state[meta.status] || (playable ? 'Visszanézhető' : 'Ütemezve');
+          var button = row(section, title, dateLabel(new Date(rec.start_time)) + '  ·  ' + label, function () {
+            if (playable) playRecording(rec, title);
+            else message(label + '.');
+          });
+          button.setAttribute('data-recording', rec.id);
+        });
+        if (focusFirst && !document.hidden) focus(section.querySelector('button'));
+      }).catch(function (error) { if (request === generation) errorMessage(error); });
+      return;
+    }
+    if (!currentChannel) return;
+    var channel = currentChannel;
+    var title = header(channel.name);
+    title.setAttribute('data-channel', channel.id);
+    markChannelRecording(title, channel.id);
+    var liveGuidePanel;
+    var shortcut;
+    if (tab === 'live') {
+      liveGuidePanel = document.createElement('div');
+      liveGuidePanel.textContent = 'Műsoradat betöltése…';
+      section.appendChild(liveGuidePanel);
+      shortcut = row(section, 'Ugrás a felvétel elejére', '', null);
+      shortcut.id = 'detail-recording-start';
+      shortcut.hidden = true;
+      row(section, 'Műsorújság megnyitása', '', function () { selectTab('guide'); focus(section.querySelector('button')); });
+    } else {
+      var daybar = document.createElement('div');
+      daybar.className = 'daybar';
+      section.appendChild(daybar);
+      if (day > 0) row(daybar, 'Előző nap', '', function () { day--; renderDetail(true); }).className = '';
+      if (day < 6) row(daybar, 'Következő nap', '', function () { day++; renderDetail(true); }).className = '';
+      var date = document.createElement('p');
+      date.textContent = (day === 0 ? 'Ma · ' : '') + dateLabel(startOfDay(day), { month: 'long', day: 'numeric', weekday: 'long' });
+      section.appendChild(date);
+    }
+    var manual = row(section, 'Felvétel időpont szerint', '', function () { openSchedule(channel); });
+    manual.id = 'manual';
+    if (focusFirst) focus(section.querySelector('button'));
+    if (liveGuidePanel) {
+      renderLiveGuide(channel, liveGuidePanel, shortcut, request);
+      return;
+    }
+    var now = new Date();
+    var from = day === 0 ? now : startOfDay(day);
+    var to = startOfDay(day + 1);
+    if (from >= to) return;
+    var epgId = channelEpgId(channel);
+    if (!epgId) { message('Ehhez a csatornához nincs műsorújság.'); return; }
+    programmeGrid(from, to).then(function (entries) {
+      if (request !== generation) return;
+      var programs = entries.filter(function (program) {
+        return program.tvg_id === epgId && new Date(program.end_time) > now;
+      });
+      programs.sort(function (a, b) { return new Date(a.start_time) - new Date(b.start_time); });
+      programs.forEach(function (program) {
+        programmeRow(section, program, programTime(program), channel, function () { openSchedule(channel, program); });
+      });
+      if (!programs.length) message('Erre a napra nincs műsoradat.');
+    }).catch(function (error) { if (request === generation) errorMessage(error); });
+  }
+
+  function openSchedule(channel, program, player) {
+    scheduleRequest = { channel: channel.id, program: program, player: player, focus: document.activeElement };
+    $('schedule-title').textContent = program ? (program.title || 'Műsor') : channel.name;
+    $('schedule-description').textContent = program ?
+      channel.name + ' · ' + (player ? 'Mostantól ' + clock(program.end_time) + '-ig' : programTime(program)) : '';
+    $('schedule-error').textContent = '';
+    $('manual-fields').hidden = Boolean(program);
+    $('manual-start').hidden = Boolean(player);
+    var action = player ? 'Felvétel indítása' : 'Felvétel ütemezése';
+    $('modal').setAttribute('aria-label', action);
+    $('confirm').textContent = action;
+    if (!program) {
+      if (!player) {
+        var start = new Date(Date.now() + 120000);
+        $('start').value = new Date(start.getTime() - start.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+      }
+      $('minutes').value = '60';
+    }
+    $('modal').hidden = false;
+    focus(program ? $('confirm') : $(player ? 'minutes' : 'start'));
+  }
+
+  function closeSchedule() {
+    if (savePending || !scheduleRequest) return;
+    var request = scheduleRequest;
+    scheduleRequest = null;
+    $('modal').hidden = true;
+    if (!request.player || request.player === playSession) {
+      if (request.player) showTransport();
+      focus(request.focus);
+    }
+  }
+
+  $('schedule').onsubmit = function (event) {
+    event.preventDefault();
+    if (savePending || !scheduleRequest) return;
+    var request = scheduleRequest;
+    var program = request.program;
+    var start = request.player ? new Date() : new Date(program ? program.start_time : $('start').value);
+    var duration = Number($('minutes').value);
+    var end = new Date(program ? program.end_time : start.getTime() + duration * 60000);
+    if (!isFinite(start.getTime()) || !isFinite(end.getTime()) || end <= new Date() || (!program && (duration < 1 || duration > 480))) {
+      $('schedule-error').textContent = 'Adj meg érvényes kezdést és időtartamot.';
+      return;
+    }
+    var payload = { channel: request.channel, start_time: start.toISOString(), end_time: end.toISOString() };
+    if (program) payload.custom_properties = { program: program };
+    savePending = true;
+    $('confirm').disabled = true;
+    function finish() { savePending = false; $('confirm').disabled = false; }
+    loadRecordings().then(function (list) {
+      if (request.player && (recordingsByChannel[payload.channel] || []).some(function (recording) {
+        return recording.state === 'recording' || (recording.start <= start.getTime() && recording.end > start.getTime());
+      })) return 'A csatorna felvétele már elindult vagy ütemezve van.';
+      var duplicate = list.some(function (rec) {
+        var meta = rec.custom_properties || {};
+        return rec.channel === payload.channel && meta.status !== 'failed' && meta.status !== 'cancelled' &&
+          (program && meta.program ? String(meta.program.id) === String(program.id) :
+            new Date(rec.start_time).getTime() === start.getTime() && new Date(rec.end_time).getTime() === end.getTime());
+      });
+      return duplicate ? 'Ez a felvétel már szerepel a listában.' : api('POST', recordings, payload).then(function (recording) {
+        applyRecordings(recordingList.concat(recording));
+        return request.player ? 'A Dispatcharr fogadta a felvételi kérést.' : 'A felvételt a Dispatcharr ütemezte.';
+      });
+    }).then(function (text) {
+      finish();
+      closeSchedule();
+      if (request.player && playSession === request.player) playerRecordingMessage(text);
+      else message(text);
+    }, function (error) {
+      finish();
+      $('schedule-error').textContent = error.message;
+      focus($('confirm'));
+    });
+  };
+  $('cancel').onclick = closeSchedule;
+
+  function writeLease(uuid) {
+    var value = { tvs: { lg: { uuid: uuid, at: Date.now() } } };
+    leaseWrite = leaseWrite.catch(function () {}).then(function () { return api('PUT', requestKey, value); });
+    return leaseWrite;
+  }
+
+  function setPlayerView(minimized) {
+    playSession.minimized = minimized;
+    document.body.classList.toggle('mini-player', minimized);
+    $('library').hidden = !minimized;
+  }
+
+  function expandPlayer() {
+    if (playSession.minimized) {
+      setPlayerView(false);
+      focus(video);
+    }
+    showTransport();
+  }
+
+  function backFromPlayer() {
+    if (!playSession) return;
+    if (!playSession.uuid) {
+      closePlayer();
+      return;
+    }
+    setPlayerView(true);
+    clearTimeout(overlayTimer);
+    playSession.showProgramme = false;
+    $('transport').hidden = true;
+    $('programme').hidden = true;
+    var selected = markChannel(playSession.liveChannel);
+    if (tab !== 'live') selectTab('live', true);
+    else {
+      renderDetail(false);
+      focus(selected);
+    }
+  }
+
+  function beginPlayer(title, channel, minimized) {
+    previousFocus = document.activeElement;
+    playSession = { uuid: channel && channel.uuid, channel: channel && channel.id, liveChannel: channel };
+    setPlayerView(Boolean(minimized));
+    $('player').hidden = false;
+    $('player-title').textContent = title;
+    $('programme').hidden = true;
+    $('recording-start').hidden = true;
+    markPlayerRecordings();
+    $('position').textContent = 'Betöltés…';
+    $('timeline').hidden = false;
+    $('edge').hidden = !channel;
+    $('record').hidden = !channel;
+    playerRecordingMessage('');
+    $('pause').disabled = true;
+    $('timeline').value = 0;
+    $('transport').hidden = Boolean(minimized);
+    if (!minimized) {
+      showTransport();
+      focus(video);
+    }
+    return playSession;
+  }
+
+  function closePlayer() {
+    var ended = playSession;
+    playSession = null;
+    if (!ended) return;
+    clearInterval(ended.poll);
+    clearInterval(ended.heartbeat);
+    clearTimeout(ended.directTimer);
+    clearTimeout(ended.seekTimer);
+    clearInterval(ended.programmeClock);
+    clearTimeout(ended.programmeRefresh);
+    clearTimeout(overlayTimer);
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+    if (ended.uuid) writeLease(null).catch(function () {});
+    document.body.classList.remove('mini-player');
+    $('player').hidden = true;
+    $('library').hidden = false;
+    if (scheduleRequest && scheduleRequest.player === ended) closeSchedule();
+    if (!ended.minimized) focus(previousFocus);
+  }
+
+  function playerError(session, text) {
+    if (playSession !== session) return;
+    closePlayer();
+    message(text);
+  }
+
+  function loadMedia(session, url) {
+    if (playSession !== session || session.url === url) return;
+    session.url = url;
+    $('pause').disabled = true;
+    var pendingSeek = session.bufferSeek;
+    clearTimeout(session.seekTimer);
+    if (pendingSeek) {
+      pendingSeek.target = undefined;
+      session.seekTimer = setTimeout(function () {
+        if (playSession === session && session.bufferSeek) bufferPlaybackError(session);
+      }, 12000);
+    }
+    video.autoplay = !pendingSeek;
+    video.src = url;
+    video.load();
+    if (!pendingSeek) playVideo();
+  }
+
+  function playVideo() {
+    var playback = video.play();
+    if (playback && playback.catch) playback.catch(function () {});
+  }
+
+  function playbackPaused(session) {
+    return !session.direct && session.bufferSeek ? session.bufferSeek.paused : video.paused;
+  }
+
+  function startDirect(session) {
+    clearTimeout(session.directTimer);
+    clearTimeout(session.seekTimer);
+    clearInterval(session.poll);
+    session.poll = null;
+    session.url = null;
+    session.bufferSeek = null;
+    session.bufferUrl = null;
+    session.bufferError = '';
+    session.direct = true;
+    session.pausedAt = null;
+    $('timeline').hidden = true;
+    $('position').textContent = 'Betöltés…';
+    session.directTimer = setTimeout(function () { fallBackToBuffer(session); }, 8000);
+    loadMedia(session, session.directUrl);
+  }
+
+  function fallBackToBuffer(session) {
+    if (playSession !== session || !session.direct) return;
+    clearTimeout(session.directTimer);
+    session.direct = false;
+    session.directUrl = null;
+    session.url = null;
+    if (session.bufferSeek) session.bufferSeek.hold = false;
+    video.removeAttribute('src');
+    video.load();
+    $('position').textContent = 'Puffer betöltése…';
+    watchBuffer(session);
+  }
+
+  function bufferPlaybackError(session) {
+    if (session.directUrl && !playbackPaused(session)) {
+      startDirect(session);
+      session.bufferError = 'A visszatekerési puffer lejátszása megszakadt.';
+      showTransport();
+    } else playerError(session, 'A tévé nem tudta lejátszani ezt a videót.');
+  }
+
+  function prepareBuffer(session, url) {
+    session.bufferUrl = url;
+    var request = session.bufferSeek;
+    if (!request || !request.hold) {
+      clearTimeout(session.directTimer);
+      session.direct = false;
+      session.pausedAt = null;
+      loadMedia(session, url);
+    } else if (request.manifest !== url) {
+      // Loading a new native video source would discard the frozen live frame.
+      // Open the buffer playlist now and keep the decoder paused until playback resumes.
+      request.manifest = url;
+      request.ready = false;
+      var xhr = new XMLHttpRequest();
+      xhr.open('GET', url);
+      xhr.timeout = 3500;
+      xhr.onload = function () {
+        if (playSession !== session || session.bufferSeek !== request || request.manifest !== url) return;
+        if (xhr.status === 200 && xhr.responseText.indexOf('#EXTM3U') === 0) {
+          request.ready = true;
+          updatePosition();
+        } else request.manifest = null;
+      };
+      xhr.onerror = xhr.ontimeout = function () {
+        if (request.manifest === url) request.manifest = null;
+      };
+      xhr.send();
+    }
+  }
+
+  function watchBuffer(session) {
+    if (session.poll) return;
+    var started = Date.now();
+    var waiting = false;
+    var timer = setInterval(poll, 1700);
+    session.poll = timer;
+    function active() { return playSession === session && session.poll === timer; }
+    function fail(text) {
+      if (session.direct) {
+        clearInterval(timer);
+        session.poll = null;
+        session.bufferUrl = null;
+        if (session.pausedAt !== null && session.bufferSeek && !session.bufferSeek.paused) {
+          session.pausedAt = null;
+          playVideo();
+        }
+        session.bufferSeek = null;
+      } else if (session.directUrl && !playbackPaused(session)) startDirect(session);
+      else {
+        playerError(session, text);
+        return;
+      }
+      session.bufferError = text;
+      showTransport();
+    }
+    function poll() {
+      if (waiting || !active()) return;
+      waiting = true;
+      api('GET', bufferKey).then(function (state) {
+        if (!active()) return;
+        var buffer = (state.buffers || {})[session.uuid];
+        if (buffer && buffer.ready && /^\/logos\/lg-dispatcharr-ts\/[a-f0-9]{32}\/index\.m3u8$/.test(buffer.url)) {
+          prepareBuffer(session, base + buffer.url);
+        } else if ((state.refused || {})[session.uuid]) {
+          fail('A visszatekerési puffer nem érhető el.');
+        } else if (session.direct) {
+          session.bufferUrl = null;
+          if (session.bufferSeek) {
+            session.bufferSeek.ready = false;
+            session.bufferSeek.manifest = null;
+          }
+        }
+      }).catch(function (error) {
+        if (active() && error.status !== 404 && Date.now() - started > 15000) fail(error.message);
+      }).then(function () {
+        waiting = false;
+        if (active() && (session.direct ? !session.bufferUrl : !session.url) && Date.now() - started > 40000) {
+          fail('A visszatekerési puffer nem indult el időben.');
+        }
+      });
+    }
+    poll();
+  }
+
+  function updateProgrammeProgress() {
+    var programme = playSession && playSession.programme;
+    if (!programme || $('programme').hidden) return;
+    var total = programme.end - programme.start;
+    var elapsed = Math.min(total, Math.max(0, Date.now() - programme.start));
+    $('programme-timeline').value = 100 * elapsed / total;
+    $('programme-elapsed').textContent = 'Eltelt ' + Math.floor(elapsed / 60000) + ' / ' + Math.ceil(total / 60000) + ' perc';
+  }
+
+  function refreshProgramme(session, epgId) {
+    var now = new Date();
+    programmeGrid(now, new Date(now.getTime() + 60000)).then(function (entries) {
+      if (playSession !== session) return;
+      var programme = currentProgramme(entries, epgId, Date.now());
+      var previous = session.programme;
+      session.programme = programme;
+      $('programme').hidden = !programme || !session.showProgramme;
+      if (programme) {
+        var entry = programme.entry;
+        if (!previous || previous.entry.id !== entry.id || previous.entry.title !== entry.title ||
+            previous.entry.sub_title !== entry.sub_title || previous.entry.description !== entry.description) {
+          $('programme-title').textContent = entry.title || entry.sub_title || 'Műsor';
+          $('programme-description').textContent = (entry.description || entry.sub_title || '').replace(/(?:\\r)?\\n/g, '\n');
+          $('programme-description').hidden = !$('programme-description').textContent;
+          $('programme-description').scrollTop = 0;
+        }
+        $('programme-start').textContent = clock(programme.start);
+        $('programme-end').textContent = clock(programme.end);
+        updateProgrammeProgress();
+      }
+      markPlayerRecordings();
+    }).catch(function () {
+      if (playSession === session && session.programme && Date.now() >= session.programme.end) {
+        session.programme = null;
+        $('programme').hidden = true;
+        markPlayerRecordings();
+      }
+    }).then(function () {
+      if (playSession !== session) return;
+      var delay = session.programme ? Math.max(1000, session.programme.end - Date.now()) : 60000;
+      session.programmeRefresh = setTimeout(function () { refreshProgramme(session, epgId); }, Math.min(delay, 60000));
+    });
+  }
+
+  function playLive(channel, minimized) {
+    if (playSession && playSession.uuid === channel.uuid) {
+      if (!minimized) expandPlayer();
+      return;
+    }
+    if (playSession) closePlayer();
+    var changed = channel !== currentChannel;
+    var selected = markChannel(channel);
+    if (tab !== 'live') selectTab('live', true);
+    else if (changed) { renderDetail(false); focus(selected); }
+    var session = beginPlayer(channel.number + '   ' + channel.name, channel, minimized);
+    localStorage.setItem('lastChannel', String(channel.id));
+    session.directUrl = channel.directUrl;
+    if (session.directUrl) startDirect(session);
+    writeLease(session.uuid).then(function () {
+      if (playSession === session && !session.direct) watchBuffer(session);
+    }, function (error) {
+      if (!session.direct && !session.url) playerError(session, error.message);
+    });
+    session.heartbeat = setInterval(function () { writeLease(session.uuid).catch(function () {}); }, 15000);
+    var epgId = channelEpgId(channel);
+    if (epgId) {
+      refreshProgramme(session, epgId);
+      session.programmeClock = setInterval(updateProgrammeProgress, 1000);
+    }
+  }
+
+  function playRecording(rec, title, fromStart) {
+    if (playSession) closePlayer();
+    var session = beginPlayer(title, null);
+    if (fromStart) session.bufferSeek = { fromStart: true, paused: false };
+    var meta = rec.custom_properties || {};
+    var suffix = meta.status === 'recording' || /\/hls\//.test(meta.file_url) ? '/hls/index.m3u8' : '/file/';
+    token().then(function (value) {
+      loadMedia(session, base + recordings + rec.id + suffix + '?token=' + encodeURIComponent(value));
+    }).catch(function (error) { playerError(session, error.message); });
+  }
+
+  function range() {
+    if (video.seekable.length) return [video.seekable.start(0), video.seekable.end(video.seekable.length - 1)];
+    if (isFinite(video.duration) && video.duration > 0) return [0, video.duration];
+    return null;
+  }
+
+  function durationLabel(seconds) {
+    var total = Math.max(0, Math.round(seconds));
+    var min = Math.floor(total / 60);
+    var sec = total % 60;
+    return min + ':' + (sec < 10 ? '0' : '') + sec;
+  }
+
+  function updatePosition() {
+    var session = playSession;
+    if (!session || video.readyState < 1) return;
+    $('timeline').hidden = session.direct === true;
+    if (session.direct) {
+      $('pause').textContent = video.paused ? 'Folytatás' : 'Szünet';
+      $('pause').disabled = false;
+      $('position').textContent = session.bufferSeek ? (session.bufferSeek.ready ? 'Puffer · Szünet' : 'Puffer betöltése…') :
+        (session.bufferError || (video.paused ? 'Élő adás szünetel' : 'Élő adás'));
+      return;
+    }
+    var limits = range();
+    var request = session.bufferSeek;
+    if (request && limits && (request.fromStart || video.seekable.length)) {
+      if (request.target === undefined) {
+        if (request.fromStart) request.target = limits[0];
+        else {
+          // The upstream and the buffer have independent media timelines.
+          var seekBehind = request.behind + (request.at ? (Date.now() - request.at) / 1000 : 0);
+          request.target = Math.max(limits[0], limits[1] - seekBehind);
+        }
+        video.currentTime = request.target;
+      }
+      if (!video.seeking && video.readyState >= 2) {
+        clearTimeout(session.seekTimer);
+        session.bufferSeek = null;
+        if (!request.paused) playVideo();
+      }
+    }
+    if (session.bufferSeek) return;
+    $('pause').textContent = video.paused ? 'Folytatás' : 'Szünet';
+    $('pause').disabled = false;
+    if (!limits) return;
+    var behind = Math.max(0, limits[1] - video.currentTime);
+    $('timeline').value = limits[1] > limits[0] ? 100 * (video.currentTime - limits[0]) / (limits[1] - limits[0]) : 0;
+    $('position').textContent = session.uuid ? ('Puffer · ' + (behind < 8 ? 'Élő adás' : '−' + durationLabel(behind) + ' az élő adástól')) :
+      durationLabel(video.currentTime) + ' / ' + durationLabel(limits[1]);
+  }
+
+  function showTransport() {
+    if (!playSession || playSession.minimized) return;
+    $('transport').hidden = false;
+    clearTimeout(overlayTimer);
+    if (playSession.uuid) {
+      playSession.showProgramme = true;
+      $('programme').hidden = !playSession.programme;
+      overlayTimer = setTimeout(function () {
+        playSession.showProgramme = false;
+        $('programme').hidden = true;
+        if ((video.readyState < 1 || !video.paused) && !$('controls').contains(document.activeElement)) {
+          $('transport').hidden = true;
+        }
+      }, 5000);
+    } else if (!video.paused && !$('controls').contains(document.activeElement)) {
+      overlayTimer = setTimeout(function () { $('transport').hidden = true; }, 9000);
+    }
+    updatePosition();
+    updateProgrammeProgress();
+  }
+
+  function directLag() {
+    var limits = range();
+    return limits ? Math.max(0, limits[1] - video.currentTime) : 0;
+  }
+
+  function requestBuffer(session, behind, paused, at, hold) {
+    session.bufferError = '';
+    session.bufferSeek = { behind: Math.max(3, behind), paused: paused, at: at, hold: hold };
+    $('position').textContent = 'Puffer betöltése…';
+    if (session.bufferUrl) prepareBuffer(session, session.bufferUrl);
+    watchBuffer(session);
+  }
+
+  function seek(delta, live) {
+    var session = playSession;
+    if (!session) return;
+    if (live && session.directUrl) {
+      if (!session.direct || video.paused || session.bufferSeek) startDirect(session);
+    } else if (session.direct) {
+      var pending = session.bufferSeek;
+      if (pending) requestBuffer(session, pending.behind - delta, pending.paused, pending.at);
+      else if (delta < 0) {
+        var paused = session.pausedAt !== null;
+        requestBuffer(session, (paused ? session.pauseLag : directLag()) - delta, video.paused, session.pausedAt);
+      }
+    } else if (session.bufferSeek) {
+      var request = session.bufferSeek;
+      if (request.fromStart) return;
+      request.behind = live ? 3 : Math.max(3, request.behind - delta);
+      if (live) request.at = null;
+      request.target = undefined;
+      updatePosition();
+    } else {
+      var limits = range();
+      if (limits) {
+        var end = session.uuid ? limits[1] - 3 : limits[1];
+        session.bufferSeek = null;
+        video.currentTime = Math.max(limits[0], Math.min(end, live ? end : video.currentTime + delta));
+      }
+    }
+    showTransport();
+  }
+
+  function togglePause() {
+    var session = playSession;
+    if (!session) return;
+    if (!session.direct && session.bufferSeek) {
+      session.bufferSeek.paused = !session.bufferSeek.paused;
+    } else if (video.readyState >= 1) {
+      if (video.paused) {
+        if (session.direct && session.pausedAt !== null) {
+          if (session.bufferSeek) {
+            session.bufferSeek.paused = false;
+            session.bufferSeek.hold = false;
+            if (session.bufferUrl) prepareBuffer(session, session.bufferUrl);
+          } else requestBuffer(session, session.pauseLag, false, session.pausedAt);
+        } else playVideo();
+      } else {
+        video.pause();
+        if (session.direct) {
+          session.pauseLag = directLag();
+          session.pausedAt = Date.now();
+          if (session.bufferSeek) {
+            session.bufferSeek.paused = true;
+            session.bufferSeek.at = session.pausedAt;
+          } else requestBuffer(session, session.pauseLag, true, session.pausedAt, true);
+        }
+      }
+    }
+    showTransport();
+  }
+
+  ['loadedmetadata', 'loadeddata', 'canplay', 'timeupdate', 'progress', 'seeked'].forEach(function (event) {
+    video.addEventListener(event, updatePosition);
+  });
+  ['playing', 'pause'].forEach(function (event) {
+    video.addEventListener(event, function () {
+      if (!playSession) return;
+      if (event === 'playing') clearTimeout(playSession.directTimer);
+      if (playSession.uuid) updatePosition();
+      else showTransport();
+    });
+  });
+  video.addEventListener('ended', function () { if (playSession && !playSession.uuid) closePlayer(); });
+  video.addEventListener('error', function () {
+    if (!playSession || !video.error) return;
+    if (playSession.direct) fallBackToBuffer(playSession);
+    else bufferPlaybackError(playSession);
+  });
+  $('rewind').onclick = function () { seek(-30); };
+  $('forward').onclick = function () { seek(30); };
+  $('pause').onclick = togglePause;
+  $('edge').onclick = function () { seek(0, true); };
+  $('record').onclick = function () {
+    if (!playSession || !playSession.uuid) return;
+    var programme = playSession.programme;
+    var now = Date.now();
+    openSchedule(playSession.liveChannel, programme && programme.start <= now && now < programme.end ? programme.entry : null, playSession);
+  };
+  $('leave').onclick = backFromPlayer;
+  $('live-tab').onclick = function () { selectTab('live', true); };
+  $('guide-tab').onclick = function () { selectTab('guide', true); };
+  $('dvr-tab').onclick = function () { selectTab('dvr'); };
+  $('player').onmousemove = function () { if ($('transport').hidden) showTransport(); };
+  $('video').onclick = function () {
+    if (playSession && playSession.minimized) {
+      expandPlayer();
+      return;
+    }
+    focus(video);
+    if (playSession && playSession.uuid) togglePause();
+    else showTransport();
+  };
+
+  function buttons(parent) {
+    return Array.prototype.filter.call(parent.querySelectorAll('button, input'), function (item) {
+      return item.offsetWidth && !item.disabled;
+    });
+  }
+
+  function step(list, active, offset) {
+    var index = list.indexOf(active);
+    focus(list[Math.max(0, Math.min(list.length - 1, index + offset))]);
+  }
+
+  function clearNumber() {
+    clearTimeout(digitTimer);
+    channelDigits = '';
+    $('channel-entry').hidden = true;
+  }
+
+  function tuneNumber() {
+    var number = Number(channelDigits);
+    clearNumber();
+    var channel = channels[number - 1];
+    if (channel) playLive(channel, playSession && playSession.minimized);
+    else {
+      var feedback = $('channel-entry');
+      feedback.textContent = 'Nincs ' + number + '. csatorna';
+      feedback.hidden = false;
+      digitTimer = setTimeout(clearNumber, 1300);
+    }
+  }
+
+  function enterDigit(digit) {
+    clearTimeout(digitTimer);
+    channelDigits += digit;
+    $('channel-entry').textContent = channelDigits;
+    $('channel-entry').hidden = false;
+    if (channelDigits.length >= String(channels.length).length || Number(channelDigits) * 10 > channels.length) tuneNumber();
+    else digitTimer = setTimeout(tuneNumber, 1250);
+  }
+
+  document.addEventListener('keydown', function (event) {
+    var key = event.keyCode;
+    var direction = key === 37 || key === 38 ? -1 : 1;
+    var active = document.activeElement;
+    var digit = key >= 48 && key <= 57 ? key - 48 : (key >= 96 && key <= 105 ? key - 96 : null);
+    if (key === 461 || key === 27) {
+      if (event.repeat) { event.preventDefault(); return; }
+      if (channelDigits) clearNumber();
+      else if (!$('modal').hidden) closeSchedule();
+      else if (playSession && !playSession.minimized) backFromPlayer();
+      else if (tab !== 'live') selectTab('live', true);
+      else if (playSession) expandPlayer();
+      else if (window.webOS && window.webOS.platformBack) window.webOS.platformBack();
+      else return;
+    } else if (!$('modal').hidden) {
+      if (active.tagName === 'INPUT' && key !== 38 && key !== 40) return;
+      if (key >= 37 && key <= 40) step(buttons($('modal')), active, direction);
+      else if (key === 13 && active.tagName === 'BUTTON') active.click();
+      else return;
+    } else if ((key === 33 || key === 34) && channels.length) {
+      // webOS 4.4 delivers the remote's P+ and P− as Page Up and Page Down.
+      if (!event.repeat) {
+        clearNumber();
+        var channelStep = key === 33 ? 1 : -1;
+        var channel = playSession && playSession.liveChannel || currentChannel;
+        var index = (channel.number - 1 + channelStep + channels.length) % channels.length;
+        playLive(channels[index], playSession && playSession.minimized);
+      }
+    } else if (digit !== null && channels.length) {
+      if (!event.repeat) enterDigit(digit);
+    } else if (key === 13 && channelDigits) {
+      tuneNumber();
+    } else if (playSession && !playSession.minimized) {
+      if ($('controls').contains(active) && (key === 37 || key === 39)) {
+        step(buttons($('controls')), active, direction);
+      } else if (key === 13) {
+        if (!event.repeat) {
+          if ($('controls').contains(active)) active.click();
+          else togglePause();
+        }
+      } else if (key === 37 || key === 227 || key === 412) seek(-30);
+      else if (key === 39 || key === 228 || key === 417) seek(30);
+      else if (key === 179 || (key === 19 && !playbackPaused(playSession)) ||
+        (key === 415 && playbackPaused(playSession))) togglePause();
+      else if (key === 38 || key === 40) {
+        if ($('controls').contains(active)) focus(video);
+        else {
+          $('transport').hidden = false;
+          focus($('pause').disabled ? $('leave') : $('pause'));
+        }
+        showTransport();
+      }
+      else if (key === 413) closePlayer();
+      else return;
+    } else if (key === 13 && active.tagName === 'BUTTON') {
+      active.click();
+    } else if (key >= 37 && key <= 40) {
+      var nav = $('navigation');
+      var list = $('channels');
+      var detail = $('detail');
+      if (nav.contains(active)) {
+        if (key === 40) focus(list.hidden ? buttons(detail)[0] : list.querySelector('.selected'));
+        else if (key === 37 || key === 39) step(buttons(nav), active, direction);
+      } else if (list.contains(active)) {
+        if (key === 39) focus(buttons(detail)[0]);
+        else if (key === 37 || (key === 38 && active === list.firstElementChild)) focus($(tab + '-tab'));
+        else step(buttons(list), active, direction);
+      } else if (detail.contains(active)) {
+        var items = buttons(detail);
+        if (key === 37) focus(list.hidden ? $(tab + '-tab') : list.querySelector('.selected'));
+        else if (key === 38 && active === items[0]) focus($(tab + '-tab'));
+        else step(items, active, direction);
+      } else focus($(tab + '-tab'));
+    } else return;
+    event.preventDefault();
+  });
+
+  function lastChannel() {
+    var id = localStorage.getItem('lastChannel');
+    if (!id) return null;
+    return channels.filter(function (channel) { return String(channel.id) === id; })[0] || channels[0];
+  }
+
+  function resumeApp() {
+    if (document.hidden || !channels.length) return;
+    pollRecordings();
+    var channel = lastChannel();
+    if (!playSession && channel && $('modal').hidden) playLive(channel);
+  }
+
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) {
+      clearNumber();
+      if (playSession) closePlayer();
+    } else resumeApp();
+  });
+  document.addEventListener('webOSRelaunch', resumeApp);
+  window.addEventListener('pagehide', function () { if (playSession) closePlayer(); });
+  window.addEventListener('pageshow', resumeApp);
+  message('Csatornák betöltése…');
+  Promise.all([allRows('/api/channels/channels/?page_size=250'), allRows('/api/epg/epgdata/'), loadSources()]).then(function (result) {
+    channels = orderChannels(result[0], result[2]);
+    result[1].forEach(function (entry) { epgById[entry.id] = entry.tvg_id; });
+    currentChannel = lastChannel() || channels[0];
+    selectTab('live', true);
+    resumeApp();
+    setInterval(pollRecordings, 5000);
+  }).catch(errorMessage);
+}());

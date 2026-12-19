@@ -3,3 +3,6 @@ dist/
 *.o
 .DS_Store
 tools/crashrelay/.wrangler/
+/.aide/
+/tools/dispatcharr-tv/webos/config.js
+hu.winben.iptv_*.ipk

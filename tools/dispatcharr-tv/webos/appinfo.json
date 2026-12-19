@@ -1,0 +1,13 @@
+{
+  "id": "hu.winben.iptv",
+  "version": "1.3.7",
+  "vendor": "Winben",
+  "type": "web",
+  "main": "index.html",
+  "title": "IPTV · Dispatcharr",
+  "icon": "icon.png",
+  "requiredACG": [],
+  "bgColor": "#131b25",
+  "disableBackHistoryAPI": true,
+  "resolution": "1920x1080"
+}

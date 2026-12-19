@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="hu">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>IPTV · Dispatcharr</title>
+<link rel="stylesheet" href="tv.css">
+<body>
+<main id="library">
+  <nav id="navigation" aria-label="Menü">
+    <button id="live-tab" class="selected">Élő TV</button>
+    <button id="guide-tab">Műsorújság</button>
+    <button id="dvr-tab">Felvételek</button>
+  </nav>
+  <section id="panes">
+    <section id="channels" aria-label="Csatornák"></section>
+    <section id="detail" aria-label="Műsorok és felvételek"></section>
+  </section>
+  <footer id="message" role="status" aria-live="polite"></footer>
+</main>
+<main id="player" hidden>
+  <video id="video" autoplay preload="auto" playsinline tabindex="-1"></video>
+  <div id="transport">
+    <div id="player-title"></div>
+    <div id="programme" hidden>
+      <div id="programme-title"></div>
+      <p id="programme-description"></p>
+      <div id="programme-times">
+        <span id="programme-start"></span><span id="programme-elapsed"></span><span id="programme-end"></span>
+      </div>
+      <progress id="programme-timeline" max="100" value="0" aria-label="Az élő műsor előrehaladása"></progress>
+    </div>
+    <div id="position"></div>
+    <progress id="timeline" max="100" value="0" aria-label="Lejátszási pozíció"></progress>
+    <div id="controls">
+      <button id="rewind">◀ 30 mp</button><button id="pause">Szünet</button>
+      <button id="forward">30 mp ▶</button><button id="edge">Élő adás</button>
+      <button id="record" hidden>Felvétel</button>
+      <button id="recording-start" hidden>Ugrás a felvétel elejére</button><button id="leave">Vissza</button>
+    </div>
+    <p id="record-status" role="status" aria-live="polite" hidden></p>
+  </div>
+</main>
+<div id="channel-entry" hidden role="status" aria-live="polite"></div>
+<section id="modal" hidden role="dialog" aria-modal="true" aria-label="Felvétel ütemezése">
+  <form id="schedule">
+    <h1 id="schedule-title"></h1>
+    <p id="schedule-description"></p>
+    <div id="manual-fields" hidden>
+      <label id="manual-start">Kezdés <input id="start" type="datetime-local"></label>
+      <label>Hossz (perc) <input id="minutes" type="number" min="1" max="480" value="60"></label>
+    </div>
+    <p id="schedule-error" role="status"></p>
+    <button type="submit" id="confirm">Felvétel ütemezése</button>
+    <button type="button" id="cancel">Mégse</button>
+  </form>
+</section>
+<script src="config.js"></script>
+<script src="tv.js"></script>
+</body>
+</html>
