@@ -958,15 +958,56 @@
     }
   }
 
+  function recordingPath(rec) {
+    // A recording can finish while the native player still has its HLS URL.
+    rec = recordingList.find(function (item) { return item.id === rec.id; }) || rec;
+    var meta = rec.custom_properties || {};
+    var suffix = meta.status === 'recording' || /\/hls\//.test(meta.file_url) ? '/hls/index.m3u8' : '/file/';
+    return recordings + rec.id + suffix;
+  }
+
+  function loadRecording(session) {
+    session.loadingRecording = true;
+    clearTimeout(session.seekTimer);
+    $('pause').disabled = true;
+    $('position').textContent = 'Felvétel betöltése…';
+    video.pause();
+    token().then(function (value) {
+      if (playSession !== session) return;
+      session.recordingPath = recordingPath(session.recording);
+      session.mediaToken = value;
+      session.loadingRecording = false;
+      var url = base + session.recordingPath + '?token=' + encodeURIComponent(value);
+      if (session.url === url) throw new Error('A felvétel lejátszását nem sikerült folytatni.');
+      loadMedia(session, url);
+    }).catch(function (error) { playerError(session, error.message); });
+  }
+
   function playRecording(rec, title, fromStart) {
     if (playSession) closePlayer();
     var session = beginPlayer(title, null);
-    if (fromStart) session.bufferSeek = { fromStart: true, paused: false };
-    var meta = rec.custom_properties || {};
-    var suffix = meta.status === 'recording' || /\/hls\//.test(meta.file_url) ? '/hls/index.m3u8' : '/file/';
-    token().then(function (value) {
-      loadMedia(session, base + recordings + rec.id + suffix + '?token=' + encodeURIComponent(value));
-    }).catch(function (error) { playerError(session, error.message); });
+    session.recording = rec;
+    session.recordingTime = 0;
+    session.recordingPaused = false;
+    if (fromStart) session.bufferSeek = { position: 0, paused: false };
+    loadRecording(session);
+  }
+
+  function refreshRecording(session, failed) {
+    // API refreshes don't change the token embedded in the native video URL.
+    var stale = session.mediaToken !== accessToken || Date.now() >= accessUntil ||
+      session.recordingPath !== recordingPath(session.recording);
+    if (!stale) {
+      // webOS doesn't expose the HTTP status of a failed media request.
+      if (!failed || session.recordingRetried) return false;
+      accessUntil = 0;
+    }
+    session.recordingRetried = true;
+    if (!session.bufferSeek) {
+      session.bufferSeek = { position: session.recordingTime, paused: session.recordingPaused };
+    }
+    loadRecording(session);
+    return true;
   }
 
   function range() {
@@ -984,7 +1025,7 @@
 
   function updatePosition() {
     var session = playSession;
-    if (!session || video.readyState < 1) return;
+    if (!session || session.loadingRecording || video.error || video.readyState < 1) return;
     $('timeline').hidden = session.direct === true;
     if (session.direct) {
       $('pause').textContent = video.paused ? 'Folytatás' : 'Szünet';
@@ -995,9 +1036,9 @@
     }
     var limits = range();
     var request = session.bufferSeek;
-    if (request && limits && (request.fromStart || video.seekable.length)) {
+    if (request && limits && (session.recording || video.seekable.length)) {
       if (request.target === undefined) {
-        if (request.fromStart) request.target = limits[0];
+        if (session.recording) request.target = Math.max(limits[0], Math.min(limits[1], request.position));
         else {
           // The upstream and the buffer have independent media timelines.
           var seekBehind = request.behind + (request.at ? (Date.now() - request.at) / 1000 : 0);
@@ -1008,10 +1049,12 @@
       if (!video.seeking && video.readyState >= 2) {
         clearTimeout(session.seekTimer);
         session.bufferSeek = null;
+        if (session.recording) session.recordingPaused = request.paused;
         if (!request.paused) playVideo();
       }
     }
     if (session.bufferSeek) return;
+    if (session.recording && !video.seeking) session.recordingTime = video.currentTime;
     $('pause').textContent = video.paused ? 'Folytatás' : 'Szünet';
     $('pause').disabled = false;
     if (!limits) return;
@@ -1069,17 +1112,23 @@
       }
     } else if (session.bufferSeek) {
       var request = session.bufferSeek;
-      if (request.fromStart) return;
-      request.behind = live ? 3 : Math.max(3, request.behind - delta);
-      if (live) request.at = null;
+      if (session.recording) request.position = Math.max(0, request.position + delta);
+      else {
+        request.behind = live ? 3 : Math.max(3, request.behind - delta);
+        if (live) request.at = null;
+      }
       request.target = undefined;
       updatePosition();
     } else {
       var limits = range();
       if (limits) {
         var end = session.uuid ? limits[1] - 3 : limits[1];
-        session.bufferSeek = null;
-        video.currentTime = Math.max(limits[0], Math.min(end, live ? end : video.currentTime + delta));
+        var target = Math.max(limits[0], Math.min(end, live ? end : video.currentTime + delta));
+        if (session.recording) {
+          session.recordingTime = target;
+          session.recordingPaused = video.paused;
+        }
+        if (!session.recording || !refreshRecording(session)) video.currentTime = target;
       }
     }
     showTransport();
@@ -1091,7 +1140,12 @@
     if (!session.direct && session.bufferSeek) {
       session.bufferSeek.paused = !session.bufferSeek.paused;
     } else if (video.readyState >= 1) {
-      if (video.paused) {
+      if (session.recording) {
+        session.recordingPaused = !video.paused;
+        session.recordingTime = video.currentTime;
+        if (session.recordingPaused) video.pause();
+        else if (!refreshRecording(session)) playVideo();
+      } else if (video.paused) {
         if (session.direct && session.pausedAt !== null) {
           if (session.bufferSeek) {
             session.bufferSeek.paused = false;
@@ -1125,11 +1179,18 @@
       else showTransport();
     });
   });
-  video.addEventListener('ended', function () { if (playSession && !playSession.uuid) closePlayer(); });
+  video.addEventListener('ended', function () {
+    if (playSession && playSession.recording && !playSession.loadingRecording && video.ended) closePlayer();
+  });
   video.addEventListener('error', function () {
-    if (!playSession || !video.error) return;
-    if (playSession.direct) fallBackToBuffer(playSession);
-    else bufferPlaybackError(playSession);
+    var session = playSession;
+    if (!session || session.loadingRecording || !video.error) return;
+    if (session.direct) fallBackToBuffer(session);
+    else if (session.recording) {
+      if (!refreshRecording(session, true)) {
+        playerError(session, 'A felvétel lejátszását nem sikerült folytatni.');
+      }
+    } else bufferPlaybackError(session);
   });
   $('rewind').onclick = function () { seek(-30); };
   $('forward').onclick = function () { seek(30); };
