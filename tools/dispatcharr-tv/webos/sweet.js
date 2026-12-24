@@ -1,5 +1,5 @@
-// Device-code sign-in and live TV. Keep account tokens in the TV app's origin.
-window.SweetTV = (function () {
+// Independent device-code sessions for webOS and the private Dispatcharr proxy.
+function createSweetTV(localStorage, transport) {
   'use strict';
 
   var key = 'sweetTV.session';
@@ -13,6 +13,7 @@ window.SweetTV = (function () {
   try { account = JSON.parse(localStorage.getItem(key)); } catch (ignore) {}
 
   function post(path, data, token) {
+    if (transport) return transport(path, data, token, '1;22;0;2;' + protocolVersion);
     return new Promise(function (resolve, reject) {
       var xhr = new XMLHttpRequest();
       xhr.open('POST', 'https://api.sweet.tv/' + path + '.json');
@@ -154,15 +155,18 @@ window.SweetTV = (function () {
     return session().then(function (auth) { return send(auth, true); });
   }
 
-  function catalogue(force) {
-    if (!force && guide && Date.now() < guide.until) return guide.request;
-    var next = { until: Date.now() + 60000 };
-    guide = next;
-    next.request = tv('GetChannels', {
-      epg_current_time: Math.floor(Date.now() / 1000), epg_limit_prev: 1, epg_limit_next: 3,
+  function getChannels(channelId, future) {
+    var request = {
+      epg_current_time: Math.floor(Date.now() / 1000),
       need_list: true, need_epg: true, need_categories: false, need_offsets: false,
       need_icons: false, need_big_icons: false, need_hash: false
-    }).then(function (data) {
+    };
+    if (channelId) request.channels = [channelId];
+    else {
+      request.epg_limit_prev = 1;
+      request.epg_limit_next = future || 3;
+    }
+    return tv('GetChannels', request).then(function (data) {
       if (data.status !== 'OK' || !Array.isArray(data.list)) throw new Error('Nem érhető el a SWEET.TV csatornalistája.');
       var channels = [];
       var entries = [];
@@ -171,24 +175,50 @@ window.SweetTV = (function () {
         var id = 'sweet-' + item.id;
         if (seen[id] || item.available === false || !/^[1-9]\d*$/.test(item.id)) return;
         seen[id] = true;
-        channels.push({ id: id, uuid: id, sweet: Number(item.id), name: item.name || id, number: channels.length + 1 });
+        if (channelId && Number(item.id) !== channelId) return;
+        var days = item.catchup ? Number(item.catchup_duration) || 0 : 0;
+        channels.push({ id: id, uuid: id, sweet: Number(item.id), name: item.name || id,
+          number: channels.length + 1, replayDays: days, noForward: !!item.fast_forward_disabled });
         (item.epg || []).forEach(function (ep) {
           if (!ep.time_start || !ep.time_stop) return;
           entries.push({ tvg_id: id, id: ep.id || ep.time_start, title: ep.text || ep.title,
+            replay: days > 0 && !!ep.id && ep.available === true && ep.time_start * 1000 >= Date.now() - days * 86400000,
             description: ep.description, start_time: new Date(ep.time_start * 1000).toISOString(),
             end_time: new Date(ep.time_stop * 1000).toISOString() });
         });
       });
       return { channels: channels, entries: entries };
-    }).catch(function (error) {
+    });
+  }
+
+  function catalogue(force, future) {
+    if (!force && guide && Date.now() < guide.until) return guide.request;
+    var next = { until: Date.now() + 60000 };
+    guide = next;
+    next.request = getChannels(null, future).catch(function (error) {
       if (guide === next) guide = null;
       throw error;
     });
     return next.request;
   }
 
-  function open(id) {
-    return tv('OpenStream', { channel_id: id, multistream: true }).then(function (data) {
+  function history(id) {
+    return getChannels(id).then(function (data) {
+      return data.entries.filter(function (entry) {
+        return entry.replay && Date.parse(entry.start_time) <= Date.now();
+      }).sort(function (a, b) { return Date.parse(b.start_time) - Date.parse(a.start_time); });
+    });
+  }
+
+  function open(id, programme) {
+    var request = { channel_id: id, multistream: true };
+    if (programme) {
+      if (!programme.replay || programme.tvg_id !== 'sweet-' + id || Date.parse(programme.start_time) > Date.now()) {
+        return Promise.reject(new Error('Ez a műsor nem nézhető vissza.'));
+      }
+      request.epg_id = Number(programme.id);
+    }
+    return tv('OpenStream', request).then(function (data) {
       if (data.result !== 'OK') throw new Error('A SWEET.TV nem engedélyezte a csatorna lejátszását.');
       var stream = data.http_stream || {};
       var host = stream.host && stream.host.address;
@@ -210,5 +240,8 @@ window.SweetTV = (function () {
   }
 
   return { connected: function () { return !!account; }, connect: connect, cancel: cancel,
-    disconnect: disconnect, catalogue: catalogue, open: open };
-}());
+    disconnect: disconnect, catalogue: catalogue, history: history, open: open };
+}
+
+if (typeof module !== 'undefined' && module.exports) module.exports = createSweetTV;
+else window.SweetTV = createSweetTV(window.localStorage);

@@ -1,0 +1,26 @@
+name: sweet-dispatcharr
+services:
+  proxy:
+    image: node:22-alpine
+    restart: unless-stopped
+    user: "${PROXY_UID:?}:${PROXY_GID:?}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    init: true
+    environment:
+      PROXY_ORIGIN: "http://${PROXY_IP:?}:${PROXY_PORT:-19218}"
+      PROXY_KEY: "${PROXY_KEY:?}"
+      DISPATCHARR_IP: "${DISPATCHARR_IP:?}"
+    ports:
+      - "${PROXY_IP:?}:${PROXY_PORT:-19218}:8080"
+    volumes:
+      - ./state:/state
+      - ./proxy.cjs:/app/proxy/proxy.cjs:ro
+      - ./sweet.js:/app/webos/sweet.js:ro
+    command: ["node", "/app/proxy/proxy.cjs"]
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: "${PROXY_SUBNET:-10.215.90.0/28}"

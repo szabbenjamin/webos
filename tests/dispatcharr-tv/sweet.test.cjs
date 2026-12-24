@@ -72,9 +72,13 @@ async function app(t, options = {}) {
           if (options.unavailable) return route.abort();
           if (options.expired && req.headers().authorization === 'Bearer first') return json({ status: 'NoAuth' });
           return json({ status: 'OK', list: [
-            { id: 8, name: 'RTL', available: true, epg: [
-              { id: 51, time_start: now - 60, time_stop: now + 60, text: 'Now' },
-              { id: 52, time_start: now + 60, time_stop: now + 120, text: 'Next' }
+            { id: 8, name: 'RTL', available: true, catchup: true, catchup_duration: 7,
+              fast_forward_disabled: !!options.noForward, epg: [
+              { id: 47, time_start: now - 8 * 86400, time_stop: now - 8000, text: 'Expired', available: true },
+              { id: 48, time_start: now - 8000, time_stop: now - 4000, text: 'Restricted', available: false },
+              { id: 49, time_start: now - 4000, time_stop: now - 600, text: 'Earlier', available: true },
+              { id: 51, time_start: now - 600, time_stop: now + 60, text: 'Now', available: true },
+              { id: 52, time_start: now + 60, time_stop: now + 120, text: 'Next', available: true }
             ] },
             { id: 7, name: 'Not subscribed', available: false },
             { id: 8, name: 'Repeated' },
@@ -103,7 +107,8 @@ async function app(t, options = {}) {
       case '/tv.js': return route.fulfill({ path: root + url.pathname });
       case '/config.js': return route.fulfill({ contentType: 'text/javascript', body: 'window.IPTV_CONFIG={}' });
       case '/api/accounts/token/': return json({ access: 'dispatch' });
-      case '/api/channels/channels/': return json([{ id: 8, name: 'Normal', uuid: 'original' }]);
+      case '/api/channels/channels/': return json([{ id: 8, name: 'Normal', uuid: 'original' },
+        { id: 22, name: 'Duplicate proxy channel', uuid: 'proxy', tvg_id: 'sweet-8' }]);
       case '/api/channels/recordings/':
       case '/api/epg/epgdata/': return json([]);
       case '/api/accounts/users/me/app-data/lg_dispatcharr_timeshift_req/':
@@ -165,6 +170,89 @@ test('leaving sign-in cancels polling and restores the original list', async t =
   await page.clock.fastForward(8000);
   assert.deepEqual(calls.map(c => c.file), ['/SigninService/Start.json']);
   assert.match(await page.textContent('#channels'), /Normal/);
+  assert.equal(await page.locator('#channels button').count(), 1);
+});
+
+test('only eligible past and current programmes open replay and Live returns to the same channel', async t => {
+  const { page, calls, leases } = await app(t, { signedIn: true, noForward: true });
+  await page.click('#sweet-tab');
+  await page.click('#history');
+  await page.waitForSelector('[data-program="49"]');
+  assert.deepEqual(await page.locator('#detail [data-program]').evaluateAll(list => list.map(e => e.dataset.program)), ['51', '49']);
+  assert.deepEqual(calls.at(-1).data.channels, [8]);
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('video source', { state: 'attached' });
+  assert.equal(calls.at(-1).data.epg_id, 49);
+  assert.match(await page.textContent('#player-title'), /Earlier/);
+  assert.equal(await page.isDisabled('#forward'), true);
+  await page.click('#edge');
+  await page.waitForSelector('video source', { state: 'attached' });
+  assert.equal(calls.at(-1).data.epg_id, undefined);
+  assert.equal(calls.at(-1).data.channel_id, 8);
+  assert.equal(await page.isDisabled('#forward'), false);
+  assert.deepEqual(leases, []);
+});
+
+test('restart works from the player, and unavailable channels do not promise replay', async t => {
+  const { page, calls } = await app(t, { signedIn: true, last: 'sweet-8' });
+  await page.click('#restart');
+  await page.waitForSelector('video source', { state: 'attached' });
+  assert.equal(calls.at(-1).data.epg_id, 51);
+  const positions = await page.evaluate(() => {
+    Object.defineProperties(video, {
+      seekable: { value: { length: 1, start: () => 0, end: () => 605 } },
+      currentTime: { value: 602, writable: true },
+      readyState: { value: 4 }
+    });
+    video.dispatchEvent(new Event('playing'));
+    var started = video.currentTime;
+    video.currentTime = 5;
+    video.dispatchEvent(new Event('playing'));
+    return [started, video.currentTime];
+  });
+  assert.deepEqual(positions, [0, 5]);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await page.locator('#history').count(), 0);
+  assert.equal(await page.locator('#detail-restart').count(), 0);
+});
+
+test('a failed archive source is reopened once for the same programme', async t => {
+  const { page, calls } = await app(t, { signedIn: true, last: 'sweet-8' });
+  await page.click('#restart');
+  for (let i = 0; i < 2; i++) {
+    await page.waitForSelector('video source', { state: 'attached' });
+    await page.evaluate(() => video.firstElementChild.dispatchEvent(new Event('error')));
+  }
+  assert.deepEqual(calls.filter(c => c.data.epg_id).map(c => c.data.epg_id), [51, 51]);
+  assert.equal(await page.isVisible('#player'), false);
+  assert.match(await page.textContent('#message'), /visszajátszása/);
+});
+
+test('rewinding past the live window opens the provider programme at the requested offset', async t => {
+  const { page, calls, leases } = await app(t, { signedIn: true, last: 'sweet-8' });
+  await page.waitForSelector('#restart');
+  await page.evaluate(() => {
+    let end = 48;
+    Object.defineProperties(video, {
+      seekable: { value: { length: 1, start: () => 0, end: () => end } },
+      currentTime: { value: 18, writable: true },
+      readyState: { value: 4 }
+    });
+    window.setReplayDuration = () => { end = 660; };
+  });
+  await page.keyboard.press('ArrowLeft');
+  await page.waitForSelector('video source', { state: 'attached' });
+  assert.equal(calls.at(-1).data.epg_id, 51);
+  const offset = await page.evaluate(() => {
+    setReplayDuration();
+    video.dispatchEvent(new Event('playing'));
+    video.dispatchEvent(new Event('loadeddata'));
+    return video.currentTime;
+  });
+  assert.ok(Math.abs(offset - 540) < 3, String(offset));
+  assert.deepEqual(leases, []);
 });
 
 test('a provider 500 after confirmation retries the existing code and keeps a stable TV identity', async t => {

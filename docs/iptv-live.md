@@ -1,12 +1,45 @@
 # Live TV startup on LG webOS
 
-The [IPTV client](../tools/dispatcharr-tv/webos/) asks Dispatcharr to build
+On **Élő TV** the [IPTV client](../tools/dispatcharr-tv/webos/) asks Dispatcharr to build
 the rewind buffer when a channel is selected. Where a direct HLS link is
 available, the TV can play it while the buffer fills. Pause and rewind use
 the server buffer. [DVR playback](iptv-recordings.md) has its own recovery
 logic.
 
-## SWEET.TV in 1.4.0 and later
+## SWEET.TV replay and Dispatcharr in 1.5.1
+
+The **SWEET.TV** tab still streams directly from the paired TV. On a
+channel with replay, press **↓** on the video and choose **Elejéről** to
+restart the current programme. From the list, move right to **Műsor
+indítása az elejéről** or **Visszanézés**. The latter shows available
+programmes newest first. **OK** opens one, **Élő adás** returns to the
+live channel and **Vissza** leaves the list of past programmes.
+
+The app requests an authorized stream for the selected programme ID.
+For a programme still airing, webOS may open the live edge. The first
+playing event positions the player at the requested time. Pressing **◀**
+past the short native window switches to the current programme's replay
+at an estimated offset when the provider permits seeking there. The
+estimate uses the scheduled start, wall clock and live latency. On
+channels that block fast-forward, use **Elejéről** or choose a programme
+from **Visszanézés**. Replay starts at the beginning on those channels.
+The app only offers programmes flagged as available, within the channel's
+replay period. The provider can still deny an individual request.
+
+The [local proxy](iptv-proxy.md) supplies a separate live channel group
+and XMLTV guide to Dispatcharr. The LG filters the reserved `sweet-<id>`
+entries from **Élő TV** so it keeps the original numbering. No SWEET.TV
+account token is shared between the server and the TV. The replay feature
+uses the provider's archive and makes no local recordings.
+
+On 2026-12-24 the TV kept 160 original channels and 168 SWEET.TV entries.
+143 channels advertised replay and 25 offered live only. 12 of the 143
+blocked fast-forward. RTL HD started an earlier programme and restarted a
+programme still airing from its beginning. TV2 HD continued over 80 seconds
+behind live after repeated rewinds crossed the 48-second native window.
+Both returned to live via **Élő adás**.
+
+## SWEET.TV pairing and live playback since 1.4.0
 
 Select **SWEET.TV → Párosítókód kérése**. Sign in at
 [SWEET.TV device pairing](https://sweet.tv/addDevice) on a phone or computer
@@ -57,8 +90,8 @@ listed does not guarantee playback. The TV opens a fresh stream on each
 tune, using native HLS or the packaged dash.js player. For Widevine DASH,
 the TV's encrypted media implementation requests the provider's license.
 Unsupported protection and rejected requests return to the list. There is
-no Dispatcharr import, server buffer or DVR for this tab. Seeking is limited
-to the range the media player reports. See the [provider terms](https://sweet.tv/hu-hu/terms-of-use)
+no Dispatcharr buffer or DVR for this tab. Before version 1.5, seeking was
+limited to the native media range. See the [provider terms](https://sweet.tv/hu-hu/terms-of-use)
 and [LG streaming and DRM support](https://webostv.developer.lge.com/develop/specifications/streaming-protocol-drm).
 
 ## Selecting a Dispatcharr source in 1.3.9 and later
