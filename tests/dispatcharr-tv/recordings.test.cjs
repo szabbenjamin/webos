@@ -11,7 +11,7 @@ const path = require('node:path');
 const { chromium } = require('playwright');
 
 const root = path.resolve(__dirname, '../../tools/dispatcharr-tv/webos');
-const mime = { '/index.html': 'text/html', '/tv.js': 'text/javascript', '/sweet.js': 'text/javascript', '/tv.css': 'text/css' };
+const mime = { '/index.html': 'text/html', '/tv.js': 'text/javascript', '/channels.js': 'text/javascript', '/sweet.js': 'text/javascript', '/tv.css': 'text/css' };
 const recording = '/api/channels/recordings/23/';
 let browser, clip;
 const hls = new Map();

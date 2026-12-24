@@ -26,9 +26,9 @@ p { margin: 0.45em 0 0.8em; }
 #sweet-code { display: block; font-size: 2.2em; letter-spacing: 0.18em; color: #a0f4dc; margin: 0.4em 0; }
 #player, #video { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: #000; }
 #video { object-fit: contain; }
-.mini-player #player { top: auto; left: auto; right: 4vw; bottom: 4vh; width: 32vw; height: 18vw; outline: 2px solid #536274; box-shadow: 0 0.4em 1em rgba(0, 0, 0, 0.45); }
+.mini-player #player { top: auto; left: auto; right: 4vw; bottom: 4vh; width: 40vw; height: 22.5vw; outline: 2px solid #536274; box-shadow: 0 0.4em 1em rgba(0, 0, 0, 0.45); }
 .mini-player #video { cursor: pointer; }
-.mini-player #detail { max-height: calc(82vh - 18vw); }
+.mini-player #detail::after { content: ''; display: block; height: 22.5vw; }
 #transport { position: absolute; right: 4vw; bottom: 4vh; left: 4vw; padding: 2vh 2vw; background: rgba(15, 23, 31, 0.94); border-radius: 12px; }
 #player-title { font-weight: bold; font-size: 1.3em; }
 #programme { margin: 0.4em 0; }

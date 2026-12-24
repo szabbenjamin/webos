@@ -8,7 +8,7 @@ src=$(cd "$(dirname "$0")" && pwd)/webos
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$out" "$work/app"
-cp "$src"/{appinfo.json,icon.png,index.html,sweet.js,tv.css,tv.js} "$work/app/"
+cp "$src"/{appinfo.json,icon.png,index.html,channels.js,sweet.js,tv.css,tv.js} "$work/app/"
 cp "$config" "$work/app/config.js"
 
 # The 4.x distribution targets older Chromium engines, including webOS 4.x.

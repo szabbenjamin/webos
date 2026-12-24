@@ -75,5 +75,27 @@ with 168 exact EPG matches. The 160 original channels were preserved.
 provider had a gap on MEGA HIT HD. FFprobe on the Dispatcharr TS endpoints
 identified 1920×1080 H.264 and stereo AAC for RTL HD and TV2 HD.
 
+## Source order for the LG in 1.6.0
+
+Keep the auto-synced group for stable channel identifiers, streams and
+guide data. The [LG](iptv-live.md) merges the rows in the client. A TV
+login stays independent of the proxy. The LG never receives the proxy
+key. For a shared station attach its proxy stream to the existing manual
+Dispatcharr channel as well. Keep verified direct replacements first,
+then the proxy, then the original imported streams. Preserve the channel
+ID, UUID, number and EPG link. Use the HD profile for the combined HLS
+sources. This also supplies the server's fallback order for new timers.
+Check the order after replacing or re-importing the M3U account.
+
+On 2026-12-24 the 71 shared stations had linked sources on their primary
+manual rows. The two EWTN entries were also linked. All 328 server rows
+were retained. The two legacy aliases also have the remaining streams
+as backups after their original sources. Existing timers keep their IDs
+and times. The old RTL Klub row produced H.264 video and AAC audio in
+42 seconds with both original streams unavailable. Allow for a late
+start while the server tries them. For playback limits and recording
+permissions see
+[recordings](iptv-recordings.md).
+
 Run `node --test tests/dispatcharr-tv/proxy.test.cjs` with Node.js 22.
 These tests use a local mock provider and do not need a subscription.

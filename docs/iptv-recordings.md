@@ -5,6 +5,45 @@ recording through Dispatcharr's HLS playlist and a finished recording
 through its file endpoint. **OK / Enter** pauses or resumes playback.
 **◀ / ▶** moves by 30 seconds. **Vissza** closes the recording.
 
+## Scheduling from the combined list in 1.6.0
+
+On live TV, **Felvétel** opens the confirmation dialog. **REC** (webOS
+key 416) starts a recording immediately until the current show ends,
+or for 60 minutes when no programme is known. Select the next show,
+an entry in **Műsorújság**, or **Felvétel időpont szerint** to schedule
+on the server. Dispatcharr runs timers even when the TV is off.
+
+The client uses a numeric server channel ID for recording. A paired
+device alone has no DVR target. Original channels with linked streams
+retain their server IDs. Existing timers and files keep their original
+IDs, including aliases. The TV resolves them to one station for badges,
+duplicate checks and **Ugrás a felvétel elejére**. Timed recordings can
+have an automatically assigned programme ID without times. The TV then
+matches the actual recording interval. If the server reports an interrupted
+zero-byte recording, a leftover file URL can still appear in the API.
+The client treats it as missing. A failed recording without a file
+can offer **Visszanézés keresése** for the same station and time if the
+paired service offers replay. Availability and expiry depend on the
+provider. This action opens its archive and leaves the DVR entry unchanged.
+An active recording gets 15 seconds to produce its playlist before the
+same fallback on HTTP 404. The client never substitutes live video for
+an unavailable past programme.
+
+Only record sources you have permission to record. The standard
+[SWEET.TV terms](https://sweet.tv/hu-hu/terms-of-use) restrict copying
+and archiving in section 2.11. Use [provider replay](iptv-live.md#sweettv-replay)
+for those programmes. A server channel or a visible button does not grant
+recording rights. The private proxy has a one-stream limit. A different
+concurrent recording or live buffer may require another source.
+
+On 2026-12-24 the LG scheduled a one-minute M1 recording on the independent
+replacement stream. Dispatcharr completed it and remuxed 31,303,880 bytes.
+A separate REC test played from the beginning during capture at 1920×1080
+with audio. Both test entries were removed. The LG also opened the
+18:00 news from the provider archive after both original feeds on the
+old RTL Klub timer failed and Dispatcharr reported zero bytes. The
+original file could not be recovered.
+
 ## Resuming a recording in 1.3.8
 
 The native video player requests the next part of a recording using the
@@ -37,9 +76,7 @@ Copy `tools/dispatcharr-tv/webos` to a private staging directory. Add a
 channel order and direct HLS startup). The live rewind feature also needs
 the matching server-side buffer worker. From 1.4.0, use
 [`package-webos.sh`](iptv-live.md#build-and-verification) with this private
-configuration to include the SWEET.TV DASH player. For SWEET.TV use
-[provider replay](iptv-live.md#sweettv-replay-and-dispatcharr-in-151)
-on supported programmes. This tab does not offer server recordings.
+configuration to include the SWEET.TV DASH player.
 Keep both the configuration and the resulting IPK
 private. See [live TV startup](iptv-live.md) for preferred HLS streams,
 source outages and the live player tests.
