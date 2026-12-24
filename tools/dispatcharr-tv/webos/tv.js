@@ -265,6 +265,10 @@
     updateRecordingStart($('recording-start'), playSession.liveChannel, programme);
   }
 
+  function isHlsUrl(url) {
+    return typeof url === 'string' && /^https?:\/\/[^\s]+\.m3u8(?:[?#][^\s]*)?$/i.test(url);
+  }
+
   function loadSources() {
     if (!cfg.playlist) return Promise.resolve(Object.create(null));
     return new Promise(function (resolve) {
@@ -282,7 +286,7 @@
               source = match && !sources[match[1]] ? { index: index } : null;
               if (source) sources[match[1]] = source;
             } else if (line && line.charAt(0) !== '#') {
-              if (source && /^https?:\/\/[^\s]+\.m3u8(?:[?#][^\s]*)?$/i.test(line)) source.url = line;
+              if (source && isHlsUrl(line)) source.url = line;
               source = null;
             }
           });
@@ -299,14 +303,19 @@
       var source = sources[channel.tvg_id];
       return source ? source.index : Infinity;
     }
-    function importId(channel) { return (channel.streams || [])[0] || Infinity; }
+    // A replacement added later can lead the stream list without moving the channel.
+    function importId(channel) { return Math.min.apply(null, channel.streams || []); }
     list.sort(function (a, b) {
       return sourceIndex(a) - sourceIndex(b) || importId(a) - importId(b) || a.channel_number - b.channel_number;
     });
     list.forEach(function (channel, index) {
       channel.number = index + 1;
       var source = sources[channel.tvg_id];
-      if (source && channel.streams && channel.streams.length === 1) channel.directUrl = source.url;
+      var streams = channel.streams || [];
+      // Only use a private direct link while Dispatcharr still prefers that stream.
+      var preferred = cfg.directStreams && cfg.directStreams[streams[0]];
+      if (streams.length && isHlsUrl(preferred)) channel.directUrl = preferred;
+      else if (source && streams.length === 1) channel.directUrl = source.url;
     });
     return list;
   }
@@ -716,6 +725,7 @@
     if (!ended) return;
     clearInterval(ended.poll);
     clearInterval(ended.heartbeat);
+    clearTimeout(ended.startTimer);
     clearTimeout(ended.directTimer);
     clearTimeout(ended.seekTimer);
     clearInterval(ended.programmeClock);
@@ -791,7 +801,7 @@
     if (session.bufferSeek) session.bufferSeek.hold = false;
     video.removeAttribute('src');
     video.load();
-    $('position').textContent = 'Puffer betöltése…';
+    $('position').textContent = 'Kapcsolódás az adáshoz a szerveren keresztül…';
     watchBuffer(session);
   }
 
@@ -942,7 +952,10 @@
     if (tab !== 'live') selectTab('live', true);
     else if (changed) { renderDetail(false); focus(selected); }
     var session = beginPlayer(channel.number + '   ' + channel.name, channel, minimized);
-    localStorage.setItem('lastChannel', String(channel.id));
+    // Bound the entire tune, even if a ready playlist never produces a frame.
+    session.startTimer = setTimeout(function () {
+      playerError(session, 'Nem indult el az élő adás. Próbáld újra később, vagy válassz másik csatornát.');
+    }, 20000);
     session.directUrl = channel.directUrl;
     if (session.directUrl) startDirect(session);
     writeLease(session.uuid).then(function () {
@@ -1074,7 +1087,7 @@
       overlayTimer = setTimeout(function () {
         playSession.showProgramme = false;
         $('programme').hidden = true;
-        if ((video.readyState < 1 || !video.paused) && !$('controls').contains(document.activeElement)) {
+        if (playSession.started && !video.paused && !$('controls').contains(document.activeElement)) {
           $('transport').hidden = true;
         }
       }, 5000);
@@ -1174,7 +1187,15 @@
   ['playing', 'pause'].forEach(function (event) {
     video.addEventListener(event, function () {
       if (!playSession) return;
-      if (event === 'playing') clearTimeout(playSession.directTimer);
+      if (event === 'playing') {
+        clearTimeout(playSession.directTimer);
+        if (playSession.uuid && !playSession.started) {
+          playSession.started = true;
+          clearTimeout(playSession.startTimer);
+          localStorage.setItem('lastChannel', String(playSession.channel));
+          showTransport();
+        }
+      }
       if (playSession.uuid) updatePosition();
       else showTransport();
     });

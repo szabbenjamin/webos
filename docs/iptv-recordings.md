@@ -37,7 +37,8 @@ Copy `tools/dispatcharr-tv/webos` to a private staging directory. Add a
 channel order and direct HLS startup). The live rewind feature also needs
 the matching server-side buffer worker. Package the staging directory
 with `ares-package`. Keep both the configuration and the resulting IPK
-private.
+private. See [live TV startup](iptv-live.md) for preferred HLS streams,
+source outages and the live player tests.
 
 Run the browser regression tests from the repository root with Node.js 22,
 Playwright with Chromium, and FFmpeg with libvpx and libx264 available.
