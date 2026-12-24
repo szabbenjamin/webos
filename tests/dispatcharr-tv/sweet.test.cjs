@@ -18,8 +18,10 @@ async function app(t, options = {}) {
   t.after(() => assert.deepEqual(state.errors, []));
   await page.clock.install();
   await page.addInitScript(opts => {
-    if (opts.signedIn) localStorage.setItem('sweetTV.session', JSON.stringify({
-      access: 'first', refresh: 'private', device: { uuid: 'lg' }, until: Date.now() + 600000
+    if (opts.panel) window.PalmSystem = { deviceInfo: JSON.stringify(opts.panel) };
+    if (opts.signedIn && !localStorage.getItem('sweetTV.session')) localStorage.setItem('sweetTV.session', JSON.stringify({
+      access: 'first', refresh: 'private', device: { uuid: 'lg', screen_info: { width: 1920, height: 1080 } },
+      until: Date.now() + 600000
     }));
     if (opts.last) localStorage.setItem('lastChannel', opts.last);
     if (opts.lastSweet) localStorage.setItem('lastSweetChannel', opts.lastSweet);
@@ -41,6 +43,7 @@ async function app(t, options = {}) {
     function MediaPlayer() {
       return { create: () => ({
         on() {}, initialize() {},
+        updateSettings(data) { window.dashSettings = data; },
         setProtectionData(data) { dashCalls.push(data); },
         attachSource(src) { dashCalls.push(src); },
         reset() { dashCalls.push('reset'); }
@@ -53,6 +56,13 @@ async function app(t, options = {}) {
     const req = route.request();
     const url = new URL(req.url());
     const json = body => route.fulfill({ json: body });
+    if (url.hostname === 'cdn.test') {
+      state.cdnAuth = req.headers().authorization;
+      if (options.holdMaster) { state.masterRequest = route; return; }
+      if (!options.master) return route.abort();
+      return route.fulfill({ contentType: 'application/vnd.apple.mpegurl', body: options.master,
+        headers: { 'Access-Control-Allow-Origin': '*' } });
+    }
     if (url.hostname === 'api.sweet.tv') {
       const file = url.pathname;
       state.calls.push({ file, data: req.postDataJSON(), token: req.headers().authorization });
@@ -68,6 +78,7 @@ async function app(t, options = {}) {
         case '/SigninService/Logout.json': return json({ result: 'OK' });
         case '/AuthenticationService/Token.json':
           state.refreshes++;
+          if (options.rejectRefresh) return json({ status: 'NoAuth' });
           return json({ access_token: 'second', refresh_token: 'rotated', expires_in: 3600 });
         case '/TvService/GetChannels.json':
           if (options.unavailable) return route.abort();
@@ -153,6 +164,7 @@ test('device code, merged list, now/next, HLS, Widevine and no DVR for device-on
   await page.keyboard.press('PageUp');
   await page.waitForFunction(() => dashCalls.length === 2);
   assert.equal(await page.locator('video source').count(), 0);
+  assert.equal(await page.evaluate(() => dashSettings.streaming.abr.initialRepresentationRatio.video), 1);
   assert.deepEqual(await page.evaluate(() => dashCalls), [
     { 'com.widevine.alpha': { serverURL: 'https://license.test/provider' } }, 'https://cdn.test/b.mpd'
   ]);
@@ -168,6 +180,140 @@ test('device code, merged list, now/next, HLS, Widevine and no DVR for device-on
   await page.click('#channels [data-channel="8"]');
   await page.waitForFunction(() => document.getElementById('player-title').textContent.includes('Normal'));
   assert.deepEqual(s.leases, ['original']);
+});
+
+const panel = { screenWidth: 3840, screenHeight: 2160 };
+const master = [
+  '#EXTM3U',
+  '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",DEFAULT=YES,URI="sound.m3u8"',
+  '#EXT-X-STREAM-INF:BANDWIDTH=1450000,RESOLUTION=854x480,AUDIO="audio"',
+  'sd.m3u8',
+  '#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=4200000,BANDWIDTH=6500000,CODECS="avc1.64002a,mp4a.40.2",RESOLUTION=1920x1080',
+  '../full.m3u8?signature=test%2B1',
+  '#EXT-X-STREAM-INF:BANDWIDTH=12000000,RESOLUTION=3840x2160',
+  'https://other.test/uhd.m3u8',
+  '#EXT-X-STREAM-INF:BANDWIDTH=5500000,AVERAGE-BANDWIDTH=5200000,RESOLUTION=1920x1080',
+  '/lighter.m3u8',
+  '#EXT-X-STREAM-INF:BANDWIDTH=22000000,RESOLUTION=1280x720',
+  'hd.m3u8',
+  '#EXT-X-STREAM-INF:BANDWIDTH=35000000,RESOLUTION=7680x4320',
+  '8k.m3u8',
+  '#EXT-X-STREAM-INF:BANDWIDTH=40000000,RESOLUTION=3840x2160',
+  'http://insecure.test/video',
+  '#EXT-X-STREAM-INF:BANDWIDTH=44000000,CODECS="mp4a.40.2"',
+  'audio-only.m3u8'
+].join('\r\n');
+const adaptive = 'https://cdn.test/stream/opaque';
+const fullHD = 'https://cdn.test/full.m3u8?signature=test%2B1';
+const uhd = 'https://other.test/uhd.m3u8';
+const currentSource = page => page.locator('video source').evaluate(source => source.src);
+
+test('paired UHD panel upgrades once, ranks HLS by pixels then peak bitrate and shows decoded size', async t => {
+  const s = await app(t, { signedIn: true, last: 'sweet-8', master, panel });
+  const { page } = s;
+  assert.equal(await currentSource(page), uhd);
+  assert.equal(s.cdnAuth, undefined);
+  assert.equal(s.refreshes, 1);
+  const device = s.calls.find(c => c.file.endsWith('/Token.json')).data.device;
+  assert.equal(device.uuid, 'lg');
+  assert.deepEqual(device.screen_info, { width: 3840, height: 2160, aspectRatio: 'AR_16_9' });
+  assert.equal(await page.textContent('#resolution'), '');
+  await page.evaluate(() => {
+    Object.defineProperties(video, {
+      readyState: { value: 4 }, videoWidth: { value: 1920, writable: true }, videoHeight: { value: 1080, writable: true }
+    });
+    video.dispatchEvent(new Event('playing'));
+  });
+  assert.equal(await page.textContent('#resolution'), '1920×1080');
+  await page.evaluate(() => {
+    video.videoWidth = 3840;
+    video.videoHeight = 2160;
+    video.dispatchEvent(new Event('resize'));
+  });
+  assert.equal(await page.textContent('#resolution'), '3840×2160');
+  await page.evaluate(() => {
+    window.oldVariant = video.firstElementChild;
+    oldVariant.dispatchEvent(new Event('error'));
+    oldVariant.dispatchEvent(new Event('error'));
+  });
+  assert.equal(await currentSource(page), fullHD);
+  assert.equal(await page.textContent('#resolution'), '');
+  await page.evaluate(() => video.firstElementChild.dispatchEvent(new Event('error')));
+  assert.equal(await currentSource(page), 'https://cdn.test/lighter.m3u8');
+  await page.reload();
+  assert.equal(await currentSource(page), uhd);
+  assert.equal(s.refreshes, 1);
+});
+
+test('FHD screens skip UHD and a failed early UHD refresh keeps the current login usable', async t => {
+  const fhd = await app(t, { signedIn: true, last: 'sweet-8', master, panel: { screenWidth: 1920, screenHeight: 1080 } });
+  assert.equal(await currentSource(fhd.page), fullHD);
+  assert.equal(fhd.refreshes, 0);
+  const old = await app(t, { signedIn: true, last: 'sweet-8', panel, master, rejectRefresh: true });
+  assert.equal(await currentSource(old.page), uhd);
+  assert.equal(old.refreshes, 1);
+  assert.equal(old.calls.at(-1).token, 'Bearer first');
+});
+
+test('missing in-band audio or a startup timeout falls back to native HLS, with a bounded deadline', async t => {
+  const { page } = await app(t, { signedIn: true, last: 'sweet-8', panel, master });
+  assert.equal(await currentSource(page), uhd);
+  await page.evaluate(() => {
+    Object.defineProperty(video, 'audioTracks', { value: [] });
+    Object.defineProperty(video, 'paused', { value: false });
+    video.dispatchEvent(new Event('playing'));
+  });
+  await page.clock.runFor(3100);
+  assert.equal(await currentSource(page), adaptive);
+  await page.clock.runFor(8100);
+  assert.equal(await page.isVisible('#player'), false);
+  await page.click('[data-channel="sweet-8"]');
+  assert.equal(await currentSource(page), uhd);
+  await page.clock.runFor(20100);
+  assert.equal(await currentSource(page), adaptive);
+});
+
+test('replay survives a quality drop at the current offset and ignores pauses and seeks', async t => {
+  const { page, calls } = await app(t, { signedIn: true, last: 'sweet-8', panel, master });
+  assert.equal(await currentSource(page), uhd);
+  await page.click('#restart');
+  assert.equal(await currentSource(page), uhd);
+  await page.evaluate(() => {
+    Object.defineProperties(video, {
+      seekable: { value: { length: 1, start: () => 10, end: () => 610 } },
+      currentTime: { value: 605, writable: true }, readyState: { value: 4 },
+      paused: { value: true, writable: true }, seeking: { value: false, writable: true },
+      audioTracks: { value: [{ enabled: true }] }
+    });
+    video.dispatchEvent(new Event('playing'));
+    video.currentTime = 113;
+    video.dispatchEvent(new Event('timeupdate'));
+  });
+  await page.clock.runFor(9100);
+  await page.evaluate(() => { video.paused = false; video.seeking = true; });
+  await page.clock.runFor(9100);
+  assert.equal(await currentSource(page), uhd);
+  await page.evaluate(() => { video.seeking = false; });
+  await page.clock.runFor(9100);
+  assert.equal(await currentSource(page), fullHD);
+  assert.equal(await page.evaluate(() => {
+    video.currentTime = 606;
+    video.dispatchEvent(new Event('playing'));
+    return video.currentTime;
+  }), 113);
+  assert.deepEqual(calls.filter(c => c.data.epg_id).map(c => c.data.epg_id), [51]);
+});
+
+test('unranked media and a slow master stay native and late results cannot change the tune', async t => {
+  const single = await app(t, { signedIn: true, last: 'sweet-8', master: '#EXTM3U\n#EXTINF:4,\nsegment.ts\n' });
+  assert.equal(await currentSource(single.page), adaptive);
+  const s = await app(t, { signedIn: true, last: 'sweet-8', holdMaster: true });
+  await s.page.waitForSelector('#restart');
+  assert.equal(await currentSource(s.page), adaptive);
+  await s.page.keyboard.press('PageUp');
+  await s.page.waitForFunction(() => dashCalls.length === 2);
+  await s.masterRequest.fulfill({ body: master });
+  assert.equal(await s.page.locator('video source').count(), 0);
 });
 
 test('leaving sign-in cancels polling and restores the original list', async t => {

@@ -1,5 +1,45 @@
 # Live TV startup on LG webOS
 
+## SWEET.TV picture quality in 1.6.1
+
+Open the playback controls with **↓** to see the decoded video size beside
+the playback position. The numbers come from the video element, independent
+of the channel name, player size and the app's 1920×1080 canvas. They
+disappear during a source change and update when the decoder changes size.
+
+The TV reports the physical panel dimensions from webOS device information
+when pairing. On the 55SK9500PLA this is 3840×2160. An existing pairing
+with different dimensions refreshes its session with the same installation
+ID. If the early refresh fails, the current login remains usable until
+expiry. The separate [Dispatcharr proxy](iptv-proxy.md) keeps its original
+device profile and passes the master playlist to FFmpeg.
+
+For live and replay HLS the TV reads the provider's master playlist without
+the account authorization header. It opens the HTTPS video variant with the
+most pixels within the known panel dimensions, breaking ties by peak
+bandwidth. A 4K channel name alone does not establish that the account gets
+a 2160p stream. The provider has to include it and the TV must decode it.
+For DASH the packaged player starts at the top video representation with
+adaptive switching enabled.
+
+If the playlist cannot be read in 1.5 seconds or lacks usable variants,
+the native player gets the original address. On a playback error or two
+consecutive three-second checks without progress, the player tries the
+next variant, then the original adaptive playlist when the list runs out.
+Pausing, seeking and switching to the server buffer suspend the stall check.
+If the variant has no audio track or misses its startup deadline, the
+player goes straight to the original playlist. Each fallback gets eight
+seconds to start. Replay keeps its programme and restores the position
+where seeking is permitted. Retuning tries the best available quality again.
+
+On 2026-12-24 the LG on webOS 4.4 stayed at 854×480 on RTL HD for several
+minutes, even with a high [HLS starting bitrate](https://webostv.developer.lge.com/develop/guides/mediaoption-parameter).
+Opening the 1920×1080 variant produced 50 frames per second with an enabled
+Hungarian track. FFprobe also confirmed in-band Hungarian AAC on the
+1080p variants of RTL HD and TV2 HD. For troubleshooting, compare the
+decoded size to the current master and verify the selected media playlist
+advances. Keep signed URLs and session data private.
+
 ## One channel list in 1.6.0
 
 **Élő TV** and **Műsorújság** use the same channels. **SWEET.TV-fiók**

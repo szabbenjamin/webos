@@ -40,6 +40,7 @@ p { margin: 0.45em 0 0.8em; }
 #programme-timeline::-webkit-progress-value { background: #83e9ce; }
 #programme-timeline::-webkit-progress-bar, #timeline::-webkit-progress-bar { background: #314252; }
 #position { margin-top: 0.2em; color: #b7ddd5; }
+#resolution { float: right; color: #b7ddd5; font-variant-numeric: tabular-nums; }
 #timeline { margin: 0.25em 0 0.65em; color: #91b9e8; }
 #timeline::-webkit-progress-value { background: #91b9e8; }
 #controls button { margin-right: 0.35em; }

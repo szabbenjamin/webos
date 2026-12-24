@@ -949,6 +949,7 @@
     if (!ended) return;
     clearInterval(ended.poll);
     clearInterval(ended.heartbeat);
+    clearInterval(ended.qualityTimer);
     clearTimeout(ended.startTimer);
     clearTimeout(ended.directTimer);
     clearTimeout(ended.seekTimer);
@@ -960,6 +961,7 @@
     if (ended.source) video.removeChild(ended.source);
     video.removeAttribute('src');
     video.load();
+    $('resolution').textContent = '';
     if (ended.heartbeat) writeLease(null).catch(function () {});
     document.body.classList.remove('mini-player');
     $('player').hidden = true;
@@ -978,9 +980,54 @@
     message(text);
   }
 
+  function watchStartup(session, limit) {
+    clearTimeout(session.startTimer);
+    session.startTimer = setTimeout(function () {
+      if (!lowerQuality(session, true)) {
+        playerError(session, 'Nem indult el az élő adás. Próbáld újra később, vagy válassz másik csatornát.');
+      }
+    }, limit);
+  }
+
+  function lowerQuality(session, useMaster) {
+    if (session !== playSession || !session.source || !session.hlsFallbacks.length) return false;
+    clearInterval(session.qualityTimer);
+    // Keep the programme and its position, including when a decoder failure
+    // has already emptied the native seekable range.
+    if (session.replay && session.replayOffset === undefined) session.replayOffset = session.replayTime || 0;
+    session.started = false;
+    video.removeChild(session.source);
+    session.source = null;
+    session.url = null;
+    if (useMaster) session.hlsFallbacks = session.hlsFallbacks.slice(-1);
+    watchStartup(session, 8000);
+    loadMedia(session, session.hlsFallbacks.shift());
+    return true;
+  }
+
+  function watchQuality(session) {
+    if (!session.source || !session.hlsFallbacks.length) return;
+    clearInterval(session.qualityTimer);
+    var last = video.currentTime;
+    var stalled = 0;
+    session.qualityTimer = setInterval(function () {
+      if (video.paused || video.seeking || session.bufferSeek) {
+        stalled = 0;
+        return;
+      }
+      // Some providers carry audio only in a separate rendition. In that
+      // case the master is needed to combine it with video.
+      if (video.audioTracks && !video.audioTracks.length) return lowerQuality(session, true);
+      if (video.currentTime !== last) stalled = 0;
+      else if (++stalled >= 2) lowerQuality(session);
+      last = video.currentTime;
+    }, 3000);
+  }
+
   function loadMedia(session, url) {
     if (playSession !== session || session.url === url) return;
     session.url = url;
+    $('resolution').textContent = '';
     $('pause').disabled = true;
     var pendingSeek = session.bufferSeek;
     clearTimeout(session.seekTimer);
@@ -998,6 +1045,7 @@
       source.src = url;
       source.onerror = function () {
         if (playSession !== session || session.source !== source) return;
+        if (lowerQuality(session)) return;
         if (session.replay && !session.started && !session.retried) {
           session.retried = true;
           session.source = null;
@@ -1074,6 +1122,7 @@
       session.direct = false;
       session.pausedAt = null;
       if (session.sweet && session.source) {
+        clearInterval(session.qualityTimer);
         var source = session.source;
         session.source = null;
         session.sweet = null;
@@ -1214,7 +1263,9 @@
           session.pausedAt = null;
           leaseBuffer(session);
         }
-        return loadMedia(session, media.url);
+        // Keep the original adaptive URL as the last option for this tune.
+        session.hlsFallbacks = (media.variants || []).concat(media.url);
+        return loadMedia(session, session.hlsFallbacks.shift());
       }
       if (!window.dashjs || (media.license && !navigator.requestMediaKeySystemAccess)) {
         throw new Error('A tévén nem érhető el a szükséges DASH-lejátszó vagy a Widevine.');
@@ -1225,6 +1276,7 @@
         playerError(session, 'Az adás vagy a SWEET.TV lejátszási licence nem érhető el.');
       });
       dash.initialize(video, null, true);
+      dash.updateSettings({ streaming: { abr: { initialRepresentationRatio: { video: 1 } } } });
       if (media.license) dash.setProtectionData({ 'com.widevine.alpha': { serverURL: media.license } });
       dash.attachSource(media.url);
     }).catch(function (error) { playerError(session, error.message); });
@@ -1291,9 +1343,7 @@
     // from a failed source cannot replace the next source or its deadline.
     var startupLimit = channel.proxy ? 35000 : 20000;
     if (session.sweet) startupLimit = sources.length ? 8000 : 20000;
-    session.startTimer = setTimeout(function () {
-      playerError(session, 'Nem indult el az élő adás. Próbáld újra később, vagy válassz másik csatornát.');
-    }, startupLimit);
+    watchStartup(session, startupLimit);
     if (session.sweet) startSweet(session);
     else {
       if (!source.bufferOnly) session.directUrl = source.server.directUrl;
@@ -1375,6 +1425,8 @@
   function updatePosition() {
     var session = playSession;
     if (!session || session.loadingRecording || video.error || video.readyState < 1) return;
+    var size = video.videoWidth && video.videoHeight ? video.videoWidth + '×' + video.videoHeight : '';
+    if ($('resolution').textContent !== size) $('resolution').textContent = size;
     $('timeline').hidden = session.direct === true;
     if (session.direct) {
       $('pause').textContent = video.paused ? 'Folytatás' : 'Szünet';
@@ -1422,6 +1474,7 @@
     var behind = Math.max(0, limits[1] - video.currentTime);
     $('timeline').value = limits[1] > limits[0] ? 100 * (video.currentTime - limits[0]) / (limits[1] - limits[0]) : 0;
     if (session.replay) {
+      if (session.started && !video.seeking) session.replayTime = Math.max(0, video.currentTime - limits[0]);
       $('position').textContent = 'Visszanézés · ' + durationLabel(Math.max(0, video.currentTime - limits[0])) +
         ' / ' + durationLabel(limits[1] - limits[0]) + (session.liveChannel.noForward ? ' · Előretekerés letiltva' : '');
       return;
@@ -1551,7 +1604,7 @@
     showTransport();
   }
 
-  ['loadedmetadata', 'loadeddata', 'canplay', 'timeupdate', 'progress', 'seeked'].forEach(function (event) {
+  ['loadedmetadata', 'loadeddata', 'canplay', 'timeupdate', 'progress', 'seeked', 'resize'].forEach(function (event) {
     video.addEventListener(event, updatePosition);
   });
   ['playing', 'pause'].forEach(function (event) {
@@ -1562,6 +1615,7 @@
         if (playSession.uuid && !playSession.started) {
           playSession.started = true;
           clearTimeout(playSession.startTimer);
+          watchQuality(playSession);
           localStorage.setItem('lastChannel', String(playSession.channel));
           if (playSession.liveChannel.sweet) localStorage.setItem('lastSweetChannel', 'sweet-' + playSession.liveChannel.sweet);
           else localStorage.removeItem('lastSweetChannel');
@@ -1580,13 +1634,14 @@
       return;
     }
     if (playSession && playSession.recording && !playSession.loadingRecording && video.ended) closePlayer();
-    else if (playSession && playSession.uuid && video.ended) playerError(playSession, 'Az élő adás megszakadt.');
+    else if (playSession && playSession.uuid && video.ended && !lowerQuality(playSession)) playerError(playSession, 'Az élő adás megszakadt.');
   });
   video.addEventListener('error', function () {
     var session = playSession;
     if (!session || session.loadingRecording || !video.error) return;
-    if (session.sweet) playerError(session, 'A tévé nem tudta lejátszani ezt a SWEET.TV-adást.');
-    else if (session.direct) fallBackToBuffer(session);
+    if (session.sweet) {
+      if (!lowerQuality(session)) playerError(session, 'A tévé nem tudta lejátszani ezt a SWEET.TV-adást.');
+    } else if (session.direct) fallBackToBuffer(session);
     else if (session.recording) {
       if (!refreshRecording(session, true)) {
         playerError(session, 'A felvétel lejátszását nem sikerült folytatni.');
