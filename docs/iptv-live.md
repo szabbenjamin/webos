@@ -1,5 +1,44 @@
 # Live TV startup on LG webOS
 
+## Dispatcharr rewind for SWEET.TV in 1.6.2
+
+The paired TV starts live HLS directly at the selected quality. From the
+first frame it also asks Dispatcharr to buffer the channel, including
+channels that advertise catch-up. The server keeps a rolling window of up
+to two hours from tuning, subject to available storage and stream slots.
+Channel changes release the previous window. Opening the small player
+keeps it.
+
+- **◀** rewinds 30 seconds per press in the server buffer, even across a
+  programme boundary. Presses during startup add up. The first seek can
+  take a few seconds while the server produces its first segments. The
+  earliest possible target is the oldest available segment. **Puffer**
+  shows both the distance from live and the total available duration.
+- **OK** pauses the direct video while the server keeps receiving it.
+  Resume or rewind switches to the server playlist. The TV estimates
+  the target using the direct player's live delay and the time paused.
+  The two feeds can differ by several seconds. **Élő adás** resumes
+  playback near the live edge, including from a paused buffer.
+- For earlier material use **Elejéről** or **Visszanézés**. These open
+  [provider replay](#sweettv-replay) separately and release the live
+  buffer. Archive availability and seeking restrictions still apply.
+
+If Dispatcharr refuses a buffer or fails to supply it within 40 seconds
+of a request, the TV reports it and applies the seek within the native
+live range. A subsequent rewind retries the server.
+Without a registered server channel, the paired player retains its native
+window and eligible programme replay. DASH stays on the device player.
+See [server setup](iptv-proxy.md) and [recording limits](iptv-recordings.md).
+
+On 2026-12-24 the RTL buffer was ready after eight seconds in a separate
+server check. During the LG test Dispatcharr abandoned the preferred feed
+after eight seconds without data and tried two unavailable backups. The
+first rewind used the TV's native window. A later request reached the
+recovered server feed at 1920×1080 with an enabled audio track. While
+paused on webOS 4.4 the seekable range grew past 13 minutes but the last
+displayed buffer duration stayed at 44 seconds. Check the actual range
+and advancing playlist when diagnosing a stalled position display.
+
 ## SWEET.TV picture quality in 1.6.1
 
 Open the playback controls with **↓** to see the decoded video size beside
@@ -80,9 +119,9 @@ are tried once. A failed replay stays on the selected programme.
 The LG played TV2 at 1920×1080 with audio via the server after simulating
 failure of the TV's direct provider request.
 
-Registered live-only HLS channels use the Dispatcharr rolling buffer
-for pause and rewind. Where replay is available the paired player uses
-the native live window and the provider's archive. The server and device
+In 1.6.0 and 1.6.1 only registered live-only SWEET.TV HLS channels used
+the Dispatcharr rolling buffer for pause and rewind. Since 1.6.2 this
+also covers channels with provider replay. The server and device
 sign in independently. Without Dispatcharr the paired device can still
 play its catalogue. Without TV pairing the registered server entries
 remain available. See [DVR and rights](iptv-recordings.md).
@@ -97,8 +136,9 @@ live channel and **Vissza** leaves the list of past programmes.
 
 The app requests an authorized stream for the selected programme ID.
 For a programme still airing, webOS may open the live edge. The first
-playing event positions the player at the requested time. Pressing **◀**
-past the short native window switches to the current programme's replay
+playing event positions the player at the requested time. On paired
+channels without a server buffer, pressing **◀** past the short native
+window can switch to the current programme's replay
 at an estimated offset when the provider permits seeking there. The
 estimate uses the scheduled start, wall clock and live latency. On
 channels that block fast-forward, use **Elejéről** or choose a programme

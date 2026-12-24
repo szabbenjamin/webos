@@ -1114,6 +1114,12 @@
     } else playerError(session, 'A tévé nem tudta lejátszani ezt a videót.');
   }
 
+  function bufferTarget(request, limits) {
+    // The upstream and the buffer have independent media timelines.
+    var elapsed = request.at ? (Date.now() - request.at) / 1000 : 0;
+    return Math.max(limits[0], limits[1] - request.behind - elapsed);
+  }
+
   function prepareBuffer(session, url) {
     session.bufferUrl = url;
     var request = session.bufferSeek;
@@ -1163,11 +1169,21 @@
         clearInterval(timer);
         session.poll = null;
         session.bufferUrl = null;
-        if (session.pausedAt !== null && session.bufferSeek && !session.bufferSeek.paused) {
-          session.pausedAt = null;
-          playVideo();
-        }
+        var request = session.bufferSeek;
         session.bufferSeek = null;
+        // A refused lease must not swallow a rewind that still fits in
+        // the native live window. Keep a paused frame until resume.
+        if (request && !request.hold) {
+          var limits = range();
+          if (limits) video.currentTime = bufferTarget(request, limits);
+          if (request.paused) {
+            session.pauseLag = directLag();
+            session.pausedAt = Date.now();
+          } else {
+            session.pausedAt = null;
+            if (video.paused) playVideo();
+          }
+        }
       } else if (session.directUrl && !playbackPaused(session)) startDirect(session);
       else {
         playerError(session, text);
@@ -1256,12 +1272,17 @@
     SweetTV.open(session.sweet, session.replay).then(function (media) {
       if (playSession !== session) return;
       if (!media.dash) {
-        // Use the provider's archive where available. For live-only HLS
-        // keep the same rolling server window as other registered channels.
-        if (!session.replay && session.server && !session.liveChannel.replayDays) {
+        // Catch-up is a separate programme player. Pause and rewind on
+        // registered live HLS always use Dispatcharr, even across shows.
+        if (!session.replay && session.server && session.server.uuid) {
+          // A linked local replacement may have just failed. Buffer the
+          // matching SWEET.TV feed without changing the DVR channel ID.
+          var proxy = session.liveChannel.proxy;
+          if (proxy && (proxy.streams || []).indexOf((session.server.streams || [])[0]) < 0) {
+            session.uuid = proxy.uuid;
+          }
           session.direct = true;
           session.pausedAt = null;
-          leaseBuffer(session);
         }
         // Keep the original adaptive URL as the last option for this tune.
         session.hlsFallbacks = (media.variants || []).concat(media.url);
@@ -1448,11 +1469,7 @@
     if (request && limits && (session.recording || video.seekable.length)) {
       if (request.target === undefined) {
         if (session.recording) request.target = Math.max(limits[0], Math.min(limits[1], request.position));
-        else {
-          // The upstream and the buffer have independent media timelines.
-          var seekBehind = request.behind + (request.at ? (Date.now() - request.at) / 1000 : 0);
-          request.target = Math.max(limits[0], limits[1] - seekBehind);
-        }
+        else request.target = bufferTarget(request, limits);
         video.currentTime = request.target;
       }
       if (!video.seeking && video.readyState >= 2) {
@@ -1479,8 +1496,11 @@
         ' / ' + durationLabel(limits[1] - limits[0]) + (session.liveChannel.noForward ? ' · Előretekerés letiltva' : '');
       return;
     }
-    $('position').textContent = session.uuid ? ((session.sweet ? 'SWEET.TV · ' : 'Puffer · ') + (behind < 8 ? 'Élő adás' : '−' + durationLabel(behind) + ' az élő adástól')) :
-      durationLabel(video.currentTime) + ' / ' + durationLabel(limits[1]);
+    var position = behind < 8 ? 'Élő adás' : '−' + durationLabel(behind) + ' az élő adástól';
+    if (!session.uuid) position = durationLabel(video.currentTime) + ' / ' + durationLabel(limits[1]);
+    else if (session.sweet) position = 'SWEET.TV · ' + position;
+    else position = 'Puffer · ' + position + ' · ' + durationLabel(limits[1] - limits[0]) + ' elérhető';
+    $('position').textContent = position;
   }
 
   function showTransport() {
@@ -1510,6 +1530,7 @@
   }
 
   function requestBuffer(session, behind, paused, at, hold) {
+    if (!session.heartbeat) leaseBuffer(session);
     session.bufferError = '';
     session.bufferSeek = { behind: Math.max(3, behind), paused: paused, at: at, hold: hold };
     $('position').textContent = 'Puffer betöltése…';
@@ -1544,7 +1565,10 @@
       if (session.recording) request.position = Math.max(0, request.position + delta);
       else {
         request.behind = live ? 3 : Math.max(3, request.behind - delta);
-        if (live) request.at = null;
+        if (live) {
+          request.at = null;
+          request.paused = false;
+        }
       }
       request.target = undefined;
       updatePosition();
@@ -1565,6 +1589,7 @@
           session.recordingPaused = video.paused;
         }
         if (!session.recording || !refreshRecording(session)) video.currentTime = target;
+        if (live && video.paused) playVideo();
       }
     }
     showTransport();
@@ -1615,6 +1640,9 @@
         if (playSession.uuid && !playSession.started) {
           playSession.started = true;
           clearTimeout(playSession.startTimer);
+          // Start filling at the first frame, before the first remote
+          // command. Failed starts and quality switches need no extra lease.
+          if (playSession.direct && !playSession.heartbeat) leaseBuffer(playSession);
           watchQuality(playSession);
           localStorage.setItem('lastChannel', String(playSession.channel));
           if (playSession.liveChannel.sweet) localStorage.setItem('lastSweetChannel', 'sweet-' + playSession.liveChannel.sweet);

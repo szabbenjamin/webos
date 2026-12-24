@@ -99,3 +99,21 @@ permissions see
 
 Run `node --test tests/dispatcharr-tv/proxy.test.cjs` with Node.js 22.
 These tests use a local mock provider and do not need a subscription.
+
+## Live rewind in 1.6.2
+
+The [TV](iptv-live.md#dispatcharr-rewind-for-sweettv-in-162) requests a
+Dispatcharr rolling buffer for registered live SWEET.TV HLS even when
+programme replay is available. The TV can be playing directly while
+the server uses the proxy's single stream slot. A different channel's
+recording can therefore need a backup source. The proxy still only
+redirects to the provider. The Dispatcharr worker writes the temporary
+HLS segments.
+
+When the first stream on a shared row belongs to the proxy, the TV uses
+the shared UUID for the buffer. If a replacement has precedence but the
+player has fallen back to SWEET.TV, the TV requests the proxy row's UUID
+for rewind and retains the original recording target. For a slow start,
+check the stream ID and byte count in Dispatcharr and the worker's
+`ready` flag. The server may already have switched to another upstream
+before the TV's 40-second wait expires.
