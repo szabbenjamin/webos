@@ -1,6 +1,6 @@
 # Live TV startup on LG webOS
 
-## Dispatcharr rewind for SWEET.TV in 1.6.2
+## Dispatcharr rewind for SWEET.TV in 1.6.3
 
 The paired TV starts live HLS directly at the selected quality. From the
 first frame it also asks Dispatcharr to buffer the channel, including
@@ -10,10 +10,12 @@ Channel changes release the previous window. Opening the small player
 keeps it.
 
 - **◀** rewinds 30 seconds per press in the server buffer, even across a
-  programme boundary. Presses during startup add up. The first seek can
+  programme boundary. Presses during startup add up from the instant of
+  the first press, including time spent waiting for media. The first seek can
   take a few seconds while the server produces its first segments. The
   earliest possible target is the oldest available segment. **Puffer**
   shows both the distance from live and the total available duration.
+  **A puffer eleje** marks the oldest available position.
 - **OK** pauses the direct video while the server keeps receiving it.
   Resume or rewind switches to the server playlist. The TV estimates
   the target using the direct player's live delay and the time paused.
@@ -23,21 +25,44 @@ keeps it.
   [provider replay](#sweettv-replay) separately and release the live
   buffer. Archive availability and seeking restrictions still apply.
 
-If Dispatcharr refuses a buffer or fails to supply it within 40 seconds
-of a request, the TV reports it and applies the seek within the native
-live range. A subsequent rewind retries the server.
+The TV checks the worker URL and counts complete HLS segments before it
+replaces direct playback. If a new buffer covers less of the requested
+rewind than the TV itself, the TV uses its native range. It also uses
+that range on refusal or after 40 seconds, even if a reply is still
+pending. **▶** can move forward in that range and **◀** retries the
+server. Retuning and returning to live cancel pending direct seeks.
+
+During a direct pause the TV keeps the frozen frame and periodically
+reads the server playlist for its duration. After switching to the server
+it reads the native seekable range every second while the paused controls
+are visible. This keeps the position and bar current on webOS 4.4 even
+when media events stop. A changed worker URL preserves the pause and
+restores the distance from live within the new window.
+
 Without a registered server channel, the paired player retains its native
 window and eligible programme replay. DASH stays on the device player.
 See [server setup](iptv-proxy.md) and [recording limits](iptv-recordings.md).
 
-On 2026-12-24 the RTL buffer was ready after eight seconds in a separate
+In 1.6.2 on 2026-12-24 the RTL buffer was ready after eight seconds in a separate
 server check. During the LG test Dispatcharr abandoned the preferred feed
 after eight seconds without data and tried two unavailable backups. The
 first rewind used the TV's native window. A later request reached the
 recovered server feed at 1920×1080 with an enabled audio track. While
 paused on webOS 4.4 the seekable range grew past 13 minutes but the last
 displayed buffer duration stayed at 44 seconds. Check the actual range
-and advancing playlist when diagnosing a stalled position display.
+and advancing playlist when diagnosing a stalled position display. See
+[1.6.3 startup measurements](iptv-proxy.md#startup-measurements).
+
+For 1.6.3 a separate Chromium check used generated silent H.264 segments,
+simulated APIs and hls.js 1.6.13 for the growing server playlist. Three
+presses moved playback from a 48-second native window into a 170-second
+playlist about 90 seconds further back. Over a 65.5-second pause the
+playback position stayed at 74.902 seconds while the display changed from
+2:50 to 3:58 available. Resume advanced three seconds in three seconds.
+Another rewind held the pause and **Élő adás** returned within three
+seconds of live. All 11 installed LG files matched the package. First
+picture, audible Hungarian audio and long seeks on webOS still need a
+device check.
 
 ## SWEET.TV picture quality in 1.6.1
 
@@ -51,7 +76,7 @@ when pairing. On the 55SK9500PLA this is 3840×2160. An existing pairing
 with different dimensions refreshes its session with the same installation
 ID. If the early refresh fails, the current login remains usable until
 expiry. The separate [Dispatcharr proxy](iptv-proxy.md) keeps its original
-device profile and passes the master playlist to FFmpeg.
+device profile and selects a rendition for FFmpeg independently.
 
 For live and replay HLS the TV reads the provider's master playlist without
 the account authorization header. It opens the HTTPS video variant with the
@@ -61,7 +86,7 @@ a 2160p stream. The provider has to include it and the TV must decode it.
 For DASH the packaged player starts at the top video representation with
 adaptive switching enabled.
 
-If the playlist cannot be read in 1.5 seconds or lacks usable variants,
+If the playlist cannot be read in 2.5 seconds (1.5 before 1.6.3) or lacks usable variants,
 the native player gets the original address. On a playback error or two
 consecutive three-second checks without progress, the player tries the
 next variant, then the original adaptive playlist when the list runs out.

@@ -233,41 +233,19 @@ function createSweetTV(localStorage, transport) {
     });
   }
 
-  // The native webOS 4 player can stay on the first (480p) rendition even
-  // with a high starting bitrate. Rank only explicit video variants.
-  function variants(text, base) {
-    var lines = text.split(/\r?\n/);
-    var list = [];
-    if (lines[0].trim() !== '#EXTM3U') return [];
-    lines.forEach(function (line, i) {
-      if (line.indexOf('#EXT-X-STREAM-INF:') !== 0 || !lines[i + 1]) return;
-      var attrs = line.replace(/"[^"]*"/g, '');
-      var size = /[:,]\s*RESOLUTION=(\d+)x(\d+)\s*(?:,|$)/.exec(attrs);
-      var rate = /[:,]\s*BANDWIDTH=(\d+)\s*(?:,|$)/.exec(attrs);
-      var path = lines[i + 1].trim();
-      if (!size || !rate || !path || path[0] === '#') return;
-      var width = Number(size[1]), height = Number(size[2]);
-      if (!width || !height || !Number(rate[1]) || (panel && (width > panel.width || height > panel.height))) return;
-      try {
-        var url = new URL(path, base);
-        if (url.protocol !== 'https:' || url.username || url.password || url.href === base) return;
-        list.push({ url: url.href, pixels: width * height, bitrate: Number(rate[1]) });
-      } catch (ignore) {}
-    });
-    list.sort(function (a, b) { return b.pixels - a.pixels || b.bitrate - a.bitrate; });
-    return list.map(function (item) { return item.url; })
-      .filter(function (url, i, urls) { return urls.indexOf(url) === i; });
-  }
-
   function hls(media) {
     // Never send the account's API headers to the CDN. A media playlist,
     // CORS failure or slow master still gets normal native playback.
     return new Promise(function (resolve) {
       var xhr = new XMLHttpRequest();
       xhr.open('GET', media.url);
-      xhr.timeout = 1500;
+      xhr.timeout = 2500;
       xhr.onload = function () {
-        if (xhr.status === 200) media.variants = variants(xhr.responseText, xhr.responseURL || media.url);
+        if (xhr.status === 200) {
+          media.variants = rankedVariants(xhr.responseText, xhr.responseURL || media.url, panel)
+            .map(function (item) { return item.url; })
+            .filter(function (url, i, urls) { return urls.indexOf(url) === i; });
+        }
         resolve(media);
       };
       xhr.onerror = xhr.ontimeout = function () { resolve(media); };
@@ -308,5 +286,32 @@ function createSweetTV(localStorage, transport) {
     disconnect: disconnect, catalogue: catalogue, history: history, open: open };
 }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = createSweetTV;
-else window.SweetTV = createSweetTV(window.localStorage);
+// The native webOS 4 player can stay on the first (480p) rendition even
+// with a high starting bitrate. Rank only explicit video variants.
+function rankedVariants(text, base, panel) {
+  var lines = text.split(/\r?\n/);
+  var list = [];
+  if (lines[0].trim() !== '#EXTM3U') return [];
+  lines.forEach(function (line, i) {
+    if (line.indexOf('#EXT-X-STREAM-INF:') !== 0 || !lines[i + 1]) return;
+    var attrs = line.replace(/"[^"]*"/g, '');
+    var size = /[:,]\s*RESOLUTION=(\d+)x(\d+)\s*(?:,|$)/.exec(attrs);
+    var rate = /[:,]\s*BANDWIDTH=(\d+)\s*(?:,|$)/.exec(attrs);
+    var path = lines[i + 1].trim();
+    if (!size || !rate || !path || path[0] === '#') return;
+    var width = Number(size[1]), height = Number(size[2]);
+    if (!width || !height || !Number(rate[1]) || (panel && (width > panel.width || height > panel.height))) return;
+    try {
+      var url = new URL(path, base);
+      if (url.protocol !== 'https:' || url.username || url.password || url.href === base) return;
+      list.push({ url: url.href, info: line, pixels: width * height, bitrate: Number(rate[1]) });
+    } catch (ignore) {}
+  });
+  list.sort(function (a, b) { return b.pixels - a.pixels || b.bitrate - a.bitrate; });
+  return list;
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = createSweetTV;
+  module.exports.rankedVariants = rankedVariants;
+} else window.SweetTV = createSweetTV(window.localStorage);

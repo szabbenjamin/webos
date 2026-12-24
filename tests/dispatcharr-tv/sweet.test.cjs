@@ -128,9 +128,11 @@ async function app(t, options = {}) {
         return route.fulfill({ status: 404 });
       case '/api/epg/grid/': return json({ data: options.guide || [] });
       case '/api/accounts/users/me/app-data/lg_dispatcharr_timeshift/':
+        if (options.holdState) { state.bufferRequest = route; return; }
         return json({ buffers: options.buffers || {}, refused: options.refused });
       case buffer:
-        return route.fulfill({ contentType: 'application/vnd.apple.mpegurl', body: '#EXTM3U\n' });
+        if (options.holdPlaylist) { state.playlistRequest = route; return; }
+        return route.fulfill({ contentType: 'application/vnd.apple.mpegurl', body: options.manifest ?? playlist(50) });
       case '/api/epg/epgdata/': return json([]);
       case '/api/accounts/users/me/app-data/lg_dispatcharr_timeshift_req/':
         state.leases.push(req.postDataJSON().tvs.lg.uuid);
@@ -513,6 +515,8 @@ const mergedRows = [
   { id: 23, uuid: 'second', name: 'TV2 HD', streams: [42], tvg_id: 'sweet-9', channel_number: 1002 }
 ];
 const buffer = '/logos/lg-dispatcharr-ts/' + 'a'.repeat(32) + '/index.m3u8';
+const playlist = count => '#EXTM3U\n' + Array.from({ length: count }, (_, n) =>
+  '#EXTINF:4.000000,\nseg_' + n + '.ts\n').join('');
 
 test('station matching preserves old numbers without combining different feeds', () => {
   const merge = require(path.join(root, 'channels.js'));
@@ -680,13 +684,15 @@ async function pairedLive(t, options) {
   return state;
 }
 
-test('paired catch-up channels accumulate rewinds on Dispatcharr across the short live window', async t => {
+test('paired catch-up channels accumulate rewinds across the native window and a programme boundary', async t => {
   const buffers = {};
   const { page, calls, leases } = await pairedLive(t, { buffers, master, panel: { screenWidth: 1920, screenHeight: 1080 } });
   assert.equal(await currentSource(page), fullHD);
-  await page.clock.fastForward(16000);
+  await page.clock.fastForward(65000);
+  await page.waitForFunction(() => document.getElementById('programme-title').textContent === 'Next');
   assert.equal(leases[0], 'first');
   const poll = page.waitForResponse('**/lg_dispatcharr_timeshift/');
+  await page.evaluate(() => document.addEventListener('keydown', () => { window.pressedAt = Date.now(); }, { once: true }));
   await page.keyboard.press('ArrowLeft');
   await poll;
   await page.keyboard.press('ArrowLeft');
@@ -694,10 +700,14 @@ test('paired catch-up channels accumulate rewinds on Dispatcharr across the shor
   await page.clock.fastForward(1800);
   await page.waitForFunction(url => video.src === url, buffer);
   await page.keyboard.press('ArrowLeft');
-  assert.deepEqual(await page.evaluate(() => bufferReady(100, 300)), [202, false]);
-  assert.match(await page.textContent('#position'), /Puffer.*1:38/);
+  const [time, paused, waited] = await page.evaluate(() => [...bufferReady(100, 300), (Date.now() - pressedAt) / 1000]);
+  // The fake clock advances with wall time while Chromium delivers the playlist too.
+  assert.ok(waited >= 1.8);
+  assert.ok(Math.abs(time - (300 - 8 - 90 - waited)) < 0.1, String(time));
+  assert.equal(paused, false);
+  assert.match(await page.textContent('#position'), /Puffer.*az élő adástól.*3:20 elérhető/);
   await page.keyboard.press('ArrowLeft');
-  assert.equal(await page.evaluate(() => video.currentTime), 172);
+  assert.equal(await page.evaluate(() => video.currentTime), time - 30);
   assert.equal(calls.some(c => c.data.epg_id), false);
   assert.equal(await page.locator('video source').count(), 0);
   assert.equal(await page.isVisible('#restart'), true);
@@ -707,7 +717,7 @@ test('pause on a replay-restricted channel holds the frame, resumes in Dispatcha
   const { page, leases, calls } = await pairedLive(t, { noForward: true, rows: mergedRows.slice(2),
     buffers: { proxy: { ready: true, url: buffer } } });
   await page.keyboard.press('Enter');
-  await page.waitForFunction(() => document.getElementById('position').textContent === 'Puffer · Szünet');
+  await page.waitForFunction(() => document.getElementById('position').textContent.startsWith('Puffer · Szünet'));
   assert.equal(leases[0], 'proxy');
   await page.clock.fastForward(65000);
   await page.waitForFunction(() => document.getElementById('programme-title').textContent === 'Next');
@@ -758,12 +768,142 @@ test('a refused Dispatcharr buffer still rewinds within the native window and ca
   const { page, calls } = await pairedLive(t, { buffers, refused: { first: 'low disk space' } });
   await page.keyboard.press('ArrowLeft');
   await page.waitForFunction(() => document.getElementById('position').textContent.includes('nem érhető el'));
-  assert.equal(await page.evaluate(() => video.currentTime), 10);
+  const fallback = await page.evaluate(() => video.currentTime);
+  assert.ok(Math.abs(fallback - 10) < 1, String(fallback));
   buffers.first = { ready: true, url: buffer };
   await page.keyboard.press('ArrowLeft');
   await page.waitForFunction(url => video.src === url, buffer);
   assert.deepEqual(await page.evaluate(() => bufferReady(20, 40)), [20, false]);
   assert.equal(calls.some(c => c.data.epg_id), false);
+});
+
+test('a short server buffer never replaces a longer rewindable native window', async t => {
+  const options = { buffers: { first: { ready: true, url: buffer } }, manifest: playlist(2) };
+  const { page, calls } = await pairedLive(t, options);
+  await page.keyboard.press('ArrowLeft');
+  await page.waitForFunction(() => document.getElementById('position').textContent.includes('épül'));
+  assert.ok(Math.abs((await page.evaluate(() => video.currentTime)) - 10) < 1);
+  await page.keyboard.press('ArrowLeft');
+  await page.waitForFunction(() => document.getElementById('position').textContent.includes('puffer eleje'));
+  assert.equal(await page.evaluate(() => video.currentTime), 0);
+  assert.equal(await currentSource(page), adaptive);
+  assert.equal(calls.some(c => c.data.epg_id), false);
+  await page.keyboard.press('ArrowRight');
+  assert.equal(await page.evaluate(() => video.currentTime), 30);
+  await page.click('#edge');
+  assert.equal(await page.evaluate(() => video.currentTime), 45);
+  assert.doesNotMatch(await page.textContent('#position'), /épül|puffer eleje/);
+});
+
+test('a different scheduled proxy channel takes the background slot while the native picture stays usable', async t => {
+  const { page, leases, recordings } = await pairedLive(t, { buffers: { first: { ready: true, url: buffer } } });
+  const now = await page.evaluate(() => Date.now());
+  const timer = { id: 100, channel: 8, start_time: new Date(now + 10000).toISOString(),
+    end_time: new Date(now + 65000).toISOString(), custom_properties: { status: 'scheduled' } };
+  recordings.push(timer);
+  const polled = page.waitForResponse('**/channels/recordings/');
+  await page.clock.fastForward(5100);
+  await (await polled).finished();
+  assert.deepEqual(leases, ['first']);
+  const release = page.waitForRequest(r => r.method() === 'PUT' && r.postDataJSON().tvs.lg.uuid === null);
+  timer.channel = 23;
+  await page.clock.fastForward(5100);
+  await release;
+  await page.keyboard.press('ArrowLeft');
+  assert.match(await page.textContent('#position'), /Felvétel miatt/);
+  assert.ok(Math.abs((await page.evaluate(() => video.currentTime)) - 10) < 1);
+  assert.equal(await currentSource(page), adaptive);
+  assert.equal(leases.at(-1), null);
+  const resumed = page.waitForRequest(r => r.method() === 'PUT' && r.postDataJSON().tvs.lg.uuid === 'first');
+  timer.custom_properties.status = 'completed';
+  await page.clock.fastForward(5100);
+  await resumed;
+  await page.keyboard.press('ArrowLeft');
+  await page.waitForFunction(url => video.src === url, buffer);
+  assert.deepEqual(leases, ['first', null, 'first']);
+});
+
+test('paused webOS buffer updates without media events and a restarted worker retains pause', async t => {
+  const buffers = { first: { ready: true, url: buffer } };
+  const { page } = await pairedLive(t, { buffers });
+  await page.keyboard.press('ArrowLeft');
+  await page.waitForFunction(url => video.src === url, buffer);
+  await page.evaluate(() => bufferReady(0, 120));
+  await page.keyboard.press('Enter');
+  await page.evaluate(() => {
+    video.currentTime = 18.284;
+    video.seekable.end = () => 816;
+  });
+  await page.clock.runFor(1200);
+  assert.match(await page.textContent('#position'), /13:18.*13:36/);
+  assert.ok(Math.abs(await page.evaluate(() => timeline.value) - 100 * 18.284 / 816) < 0.1);
+  assert.deepEqual(await page.evaluate(() => [video.currentTime, video.paused]), [18.284, true]);
+  const restarted = buffer.replace('a'.repeat(32), 'b'.repeat(32));
+  buffers.first.url = restarted;
+  await page.clock.fastForward(1800);
+  await page.waitForFunction(url => video.src === url, restarted);
+  assert.deepEqual(await page.evaluate(() => bufferReady(50, 70)), [50, true]);
+  assert.match(await page.textContent('#position'), /puffer eleje/);
+  await page.click('#edge');
+  assert.deepEqual(await page.evaluate(() => [video.currentTime, video.paused]), [67, false]);
+});
+
+test('the 40 second deadline works with an in-flight reply and a retry uses the recovered buffer', async t => {
+  const buffers = {};
+  const { page } = await pairedLive(t, { buffers });
+  const first = page.waitForResponse('**/lg_dispatcharr_timeshift/');
+  await page.keyboard.press('ArrowLeft');
+  await first;
+  const late = page.waitForRequest('**/lg_dispatcharr_timeshift/');
+  let finish;
+  await page.route('**/lg_dispatcharr_timeshift/', route => {
+    finish = () => route.fulfill({ json: { buffers: { first: { ready: true, url: buffer } } } });
+  }, { times: 1 });
+  await page.clock.fastForward(2000);
+  await late;
+  await page.clock.fastForward(38500);
+  assert.match(await page.textContent('#position'), /nem indult el időben/);
+  await finish();
+  await page.clock.fastForward(2200);
+  assert.equal(await currentSource(page), adaptive);
+  buffers.first = { ready: true, url: buffer };
+  await page.keyboard.press('ArrowLeft');
+  await page.waitForFunction(url => video.src === url, buffer);
+  const [time] = await page.evaluate(() => bufferReady(0, 200));
+  assert.ok(Math.abs(time - 122) < 1, String(time));
+});
+
+test('a playlist with no complete segment times out without discarding the paused frame', async t => {
+  const { page } = await pairedLive(t, { buffers: { first: { ready: true, url: buffer } }, manifest: '#EXTM3U\n#EXTINF:4,\n' });
+  const checked = page.waitForResponse('**/index.m3u8');
+  await page.keyboard.press('Enter');
+  await checked;
+  await page.clock.fastForward(41000);
+  assert.equal(await currentSource(page), adaptive);
+  assert.match(await page.textContent('#position'), /nem indult el időben/);
+  assert.deepEqual(await page.evaluate(() => [video.currentTime, video.paused]), [40, true]);
+});
+
+test('a delayed worker or playlist cannot take over after Live or a retune', async t => {
+  for (const holdState of [true, false]) {
+    const buffers = { first: { ready: true, url: buffer } };
+    const s = await pairedLive(t, { buffers, holdState, holdPlaylist: !holdState });
+    const { page } = s;
+    const pattern = holdState ? '**/lg_dispatcharr_timeshift/' : '**/index.m3u8';
+    const pending = page.waitForRequest(pattern);
+    await page.keyboard.press('ArrowLeft');
+    await pending;
+    if (holdState) await page.keyboard.press('PageUp');
+    else await page.click('#edge');
+    const reply = page.waitForResponse(pattern);
+    if (holdState) await s.bufferRequest.fulfill({ json: { buffers } });
+    else await s.playlistRequest.fulfill({ body: playlist(30) });
+    await reply;
+    await page.clock.fastForward(3000);
+    if (holdState) assert.match(await page.textContent('#player-title'), /TV2/);
+    else assert.equal(await currentSource(page), adaptive);
+    assert.notEqual(await page.evaluate(() => video.src), buffer);
+  }
 });
 
 test('a failed recording offers the authorized replay for its time slot, never live TV', async t => {

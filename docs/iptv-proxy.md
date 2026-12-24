@@ -7,9 +7,8 @@ its own device ID and login. The [LG](iptv-live.md) works independently.
 Pairing this server counts as another device on the subscription.
 
 The server caches metadata for five minutes. Every tune requests a fresh
-stream for a channel in the account's available list and redirects Dispatcharr
-to the signed HTTPS HLS address. It rejects DASH and license-bearing
-streams. Dispatcharr runs FFmpeg to deliver its TS output. This service
+stream for a channel in the account's available list. It rejects DASH
+and license-bearing streams. Dispatcharr runs FFmpeg to deliver its TS output. This service
 does not store video. Use the provider's replay feature for past programmes.
 Keep the server and Dispatcharr outputs private. This is an unofficial
 integration, subject to the [provider terms](https://sweet.tv/hu-hu/terms-of-use).
@@ -100,15 +99,23 @@ permissions see
 Run `node --test tests/dispatcharr-tv/proxy.test.cjs` with Node.js 22.
 These tests use a local mock provider and do not need a subscription.
 
-## Live rewind in 1.6.2
+## Live rewind in 1.6.3
 
-The [TV](iptv-live.md#dispatcharr-rewind-for-sweettv-in-162) requests a
+The [TV](iptv-live.md#dispatcharr-rewind-for-sweettv-in-163) requests a
 Dispatcharr rolling buffer for registered live SWEET.TV HLS even when
 programme replay is available. The TV can be playing directly while
-the server uses the proxy's single stream slot. A different channel's
-recording can therefore need a backup source. The proxy still only
-redirects to the provider. The Dispatcharr worker writes the temporary
-HLS segments.
+the server uses the proxy's single stream slot. The TV releases that
+background buffer for a different [scheduled recording](iptv-recordings.md)
+that needs the slot. The Dispatcharr worker writes the temporary HLS segments.
+
+The proxy allows 1.5 seconds to read the signed HTTPS master without API
+credentials or redirects. For supported playlists it returns one variant
+ranked by pixel count and peak bitrate, with absolute HTTPS links. For a
+separate audio group it keeps the matching Hungarian track, then prefers
+the default or first track if Hungarian is unavailable. In-band audio
+stays with the video. On a timeout, an unsupported manifest or missing
+audio group it redirects FFmpeg to the original signed URL as before.
+Only the master is filtered. Segment requests go directly to the provider.
 
 When the first stream on a shared row belongs to the proxy, the TV uses
 the shared UUID for the buffer. If a replacement has precedence but the
@@ -117,3 +124,30 @@ for rewind and retains the original recording target. For a slow start,
 check the stream ID and byte count in Dispatcharr and the worker's
 `ready` flag. The server may already have switched to another upstream
 before the TV's 40-second wait expires.
+
+### Startup measurements
+
+On 2026-12-24 the provider open call took 64–238 ms and fetching the master
+added 11–71 ms in a local test using the Nuvio HLS HD FFmpeg settings.
+Times to the first TS bytes include those calls. The selected feeds were
+1920×1080 with AAC marked Hungarian. The sample shows fewer media opens.
+It cannot establish the sole cause of the earlier eight-second timeout.
+
+| Channel | Original master | One variant, two runs | FFmpeg opens before / after |
+| --- | --- | --- | --- |
+| RTL HD | 2053 ms | 1150 / 786 ms | 12 / 4 |
+| TV2 HD | 1229 ms | 822 / 526 ms | 6 / 2 |
+
+Six separate cold starts on Dispatcharr 0.34.1 kept the preferred stream
+without switching to a backup. Times below are seconds from requesting
+the buffer to observing an active stream and to fetching a playable
+playlist. FFprobe found 1920×1080 H.264 and stereo AAC on both channels.
+The remuxed TV2 stream retained the Hungarian tag. RTL lost the language
+tag during remuxing.
+
+| Channel | Server row | Selected stream | Active | First playlist |
+| --- | --- | --- | --- | --- |
+| RTL | shared | RTL HD (174) | 4.6 / 1.5 | 10.3 / 8.7 |
+| TV2 | shared | TV2 HD (175) | 1.6 / 1.5 | 6.2 / 6.1 |
+| RTL HD | proxy only | RTL HD (174) | 1.6 | 5.7 |
+| TV2 HD | proxy only | TV2 HD (175) | 1.6 | 5.1 |

@@ -133,6 +133,9 @@
     var shortcut = $('detail-recording-start');
     if (shortcut && shortcut.channel) updateRecordingStart(shortcut, shortcut.channel, shortcut.programme);
     markPlayerRecordings();
+    if (playSession && playSession.direct && playSession.sweet && playSession.started) {
+      updateSweetLease(playSession);
+    }
   }
 
   function loadRecordings() {
@@ -947,7 +950,7 @@
     var ended = playSession;
     playSession = null;
     if (!ended) return;
-    clearInterval(ended.poll);
+    stopBufferWatch(ended);
     clearInterval(ended.heartbeat);
     clearInterval(ended.qualityTimer);
     clearTimeout(ended.startTimer);
@@ -1070,17 +1073,15 @@
   }
 
   function playbackPaused(session) {
-    return !session.direct && session.bufferSeek ? session.bufferSeek.paused : video.paused;
+    return session.bufferSeek ? session.bufferSeek.paused : video.paused;
   }
 
   function startDirect(session) {
     clearTimeout(session.directTimer);
     clearTimeout(session.seekTimer);
-    clearInterval(session.poll);
-    session.poll = null;
+    stopBufferWatch(session);
     session.url = null;
     session.bufferSeek = null;
-    session.bufferUrl = null;
     session.bufferError = '';
     session.direct = true;
     session.pausedAt = null;
@@ -1114,83 +1115,116 @@
     } else playerError(session, 'A tévé nem tudta lejátszani ezt a videót.');
   }
 
-  function bufferTarget(request, limits) {
-    // The upstream and the buffer have independent media timelines.
-    var elapsed = request.at ? (Date.now() - request.at) / 1000 : 0;
-    return Math.max(limits[0], limits[1] - request.behind - elapsed);
+  function bufferLag(request) {
+    return request.behind + (request.at ? Math.max(0, Date.now() - request.at) / 1000 : 0);
   }
 
-  function prepareBuffer(session, url) {
-    session.bufferUrl = url;
+  function bufferTarget(request, limits) {
+    // The upstream and the buffer have independent media timelines.
+    return Math.max(limits[0], limits[1] - bufferLag(request));
+  }
+
+  function stopBufferWatch(session) {
+    clearInterval(session.poll);
+    clearTimeout(session.bufferTimeout);
+    session.poll = session.pollNow = session.bufferTimeout = null;
+  }
+
+  function keepNative(session, text) {
+    stopBufferWatch(session);
     var request = session.bufferSeek;
-    if (!request || !request.hold) {
-      clearTimeout(session.directTimer);
-      session.direct = false;
-      session.pausedAt = null;
-      if (session.sweet && session.source) {
-        clearInterval(session.qualityTimer);
-        var source = session.source;
-        session.source = null;
-        session.sweet = null;
-        video.removeChild(source);
+    session.bufferSeek = null;
+    // Keep the frame on pause. A failed or short buffer must not make
+    // rewind jump ahead of the current frame on the native timeline.
+    if (request && !request.hold) {
+      var limits = range();
+      if (limits) {
+        var target = bufferTarget(request, limits);
+        if (request.rewind) target = Math.max(limits[0], Math.min(video.currentTime, target));
+        video.currentTime = target;
+        if (target <= limits[0]) text += ' · A puffer eleje';
       }
-      loadMedia(session, url);
-    } else if (request.manifest !== url) {
-      // Loading a new native video source would discard the frozen live frame.
-      // Open the buffer playlist now and keep the decoder paused until playback resumes.
-      request.manifest = url;
-      request.ready = false;
+      session.pausedAt = request.paused ? Date.now() : null;
+      if (request.paused) session.pauseLag = directLag();
+      else if (video.paused) playVideo();
+    }
+    session.bufferError = text;
+    showTransport();
+  }
+
+  function bufferDuration(url) {
+    // A worker can report ready while its old URL is disappearing. Check
+    // the actual segments before discarding the direct decoder and frame.
+    return new Promise(function (resolve) {
       var xhr = new XMLHttpRequest();
       xhr.open('GET', url);
       xhr.timeout = 3500;
       xhr.onload = function () {
-        if (playSession !== session || session.bufferSeek !== request || request.manifest !== url) return;
+        var seconds = 0;
         if (xhr.status === 200 && xhr.responseText.indexOf('#EXTM3U') === 0) {
-          request.ready = true;
-          updatePosition();
-        } else request.manifest = null;
+          var duration = 0;
+          xhr.responseText.split(/\r?\n/).forEach(function (line) {
+            var match = /^#EXTINF:(\d+(?:\.\d+)?),/.exec(line);
+            if (match) duration = Number(match[1]);
+            else if (line.trim() && line[0] !== '#') {
+              seconds += duration;
+              duration = 0;
+            }
+          });
+        }
+        resolve(seconds);
       };
-      xhr.onerror = xhr.ontimeout = function () {
-        if (request.manifest === url) request.manifest = null;
-      };
+      xhr.onerror = xhr.ontimeout = function () { resolve(0); };
       xhr.send();
+    });
+  }
+
+  function prepareBuffer(session, url) {
+    if (session.url === url) return;
+    if (!session.direct && session.url && !session.bufferSeek) {
+      // A restarted worker has a new URL and an independent time origin.
+      session.bufferSeek = { behind: directLag(), paused: video.paused };
     }
+    clearTimeout(session.directTimer);
+    session.direct = false;
+    session.pausedAt = null;
+    if (session.sweet && session.source) {
+      clearInterval(session.qualityTimer);
+      var source = session.source;
+      session.source = null;
+      session.sweet = null;
+      video.removeChild(source);
+    }
+    loadMedia(session, url);
   }
 
   function watchBuffer(session) {
-    if (session.poll) return;
-    var started = Date.now();
+    if (session.poll) return session.pollNow();
     var waiting = false;
     var timer = setInterval(poll, 1700);
     session.poll = timer;
+    session.pollNow = function () {
+      if (session.direct) deadline();
+      poll();
+    };
     function active() { return playSession === session && session.poll === timer; }
     function fail(text) {
-      if (session.direct) {
-        clearInterval(timer);
-        session.poll = null;
-        session.bufferUrl = null;
-        var request = session.bufferSeek;
-        session.bufferSeek = null;
-        // A refused lease must not swallow a rewind that still fits in
-        // the native live window. Keep a paused frame until resume.
-        if (request && !request.hold) {
-          var limits = range();
-          if (limits) video.currentTime = bufferTarget(request, limits);
-          if (request.paused) {
-            session.pauseLag = directLag();
-            session.pausedAt = Date.now();
-          } else {
-            session.pausedAt = null;
-            if (video.paused) playVideo();
-          }
-        }
-      } else if (session.directUrl && !playbackPaused(session)) startDirect(session);
-      else {
-        playerError(session, text);
-        return;
-      }
-      session.bufferError = text;
-      showTransport();
+      if (session.direct) return keepNative(session, text);
+      if (session.directUrl && !playbackPaused(session)) {
+        startDirect(session);
+        session.bufferError = text;
+        showTransport();
+      } else playerError(session, text);
+    }
+    function deadline() {
+      if (session.bufferTimeout) return;
+      session.bufferTimeout = setTimeout(function () {
+        if (active()) fail('A visszatekerési puffer nem indult el időben.');
+      }, 40000);
+    }
+    function ready() {
+      clearTimeout(session.bufferTimeout);
+      session.bufferTimeout = null;
     }
     function poll() {
       if (waiting || !active()) return;
@@ -1198,26 +1232,43 @@
       api('GET', bufferKey).then(function (state) {
         if (!active()) return;
         var buffer = (state.buffers || {})[session.uuid];
-        if (buffer && buffer.ready && /^\/logos\/lg-dispatcharr-ts\/[a-f0-9]{32}\/index\.m3u8$/.test(buffer.url)) {
-          prepareBuffer(session, base + buffer.url);
-        } else if ((state.refused || {})[session.uuid]) {
-          fail('A visszatekerési puffer nem érhető el.');
-        } else if (session.direct) {
-          session.bufferUrl = null;
-          if (session.bufferSeek) {
-            session.bufferSeek.ready = false;
-            session.bufferSeek.manifest = null;
+        if (!buffer || !buffer.ready || !/^\/logos\/lg-dispatcharr-ts\/[a-f0-9]{32}\/index\.m3u8$/.test(buffer.url)) {
+          if ((state.refused || {})[session.uuid]) return fail('A visszatekerési puffer nem érhető el.');
+          if (session.direct) {
+            session.bufferSeek.duration = 0;
+            deadline();
           }
+          return;
         }
-      }).catch(function (error) {
-        if (active() && error.status !== 404 && Date.now() - started > 15000) fail(error.message);
-      }).then(function () {
-        waiting = false;
-        if (active() && (session.direct ? !session.bufferUrl : !session.url) && Date.now() - started > 40000) {
-          fail('A visszatekerési puffer nem indult el időben.');
+        var url = base + buffer.url;
+        if (!session.direct) {
+          ready();
+          return prepareBuffer(session, url);
         }
-      });
+        var request = session.bufferSeek;
+        if (request.hold && request.manifest === url && Date.now() - request.checkedAt < 4000) return;
+        return bufferDuration(url).then(function (duration) {
+          if (!active() || session.bufferSeek !== request) return;
+          request.duration = duration;
+          if (!duration) return deadline();
+          ready();
+          if (request.hold) {
+            request.manifest = url;
+            request.checkedAt = Date.now();
+            return updatePosition();
+          }
+          var limits = range();
+          if (limits && duration < Math.min(bufferLag(request), limits[1] - limits[0])) {
+            return keepNative(session, 'A szerverpuffer még épül. A tévé pufferét használjuk.');
+          }
+          prepareBuffer(session, url);
+        });
+      }).catch(function () {
+        // A temporary API outage need not interrupt an already playing HLS URL.
+        if (active() && session.direct) deadline();
+      }).then(function () { waiting = false; });
     }
+    deadline();
     poll();
   }
 
@@ -1341,6 +1392,34 @@
     session.heartbeat = setInterval(function () { writeLease(session.uuid).catch(function () {}); }, 15000);
   }
 
+  function updateSweetLease(session) {
+    // The proxy has one slot. Yield a background buffer to a timer on a
+    // different UUID before Dispatcharr tries to open its preferred stream.
+    // A recorder on our own UUID can share the running TS stream.
+    var now = Date.now();
+    var reserved = session.liveChannel.proxy && Object.keys(recordingsByChannel).some(function (id) {
+      var station = catalogue.byId[id];
+      if (!station || !station.proxy) return false;
+      return recordingsByChannel[id].some(function (rec) {
+        if (rec.end <= now || rec.start > now + 15000) return false;
+        var target = station.servers.find(function (row) { return row.id === rec.recording.channel; });
+        return target && target.uuid !== session.uuid &&
+          (station.proxy.streams || []).indexOf((target.streams || [])[0]) >= 0;
+      });
+    });
+    if (reserved) {
+      if (session.heartbeat) {
+        clearInterval(session.heartbeat);
+        session.heartbeat = null;
+        writeLease(null).catch(function () {});
+      }
+      if (session.bufferSeek) keepNative(session, 'Felvétel miatt csak a tévé puffere érhető el.');
+    } else if (!session.heartbeat) {
+      session.bufferError = '';
+      leaseBuffer(session);
+    }
+  }
+
   function playLive(channel, minimized, replay, offset, alternatives) {
     if (!alternatives && playSession && playSession.channel === channel.id && !playSession.replay && !replay) {
       if (!minimized) expandPlayer();
@@ -1372,9 +1451,13 @@
       leaseBuffer(session);
     }
     var epgId = channelEpgId(channel);
-    if (epgId && !replay) {
-      refreshProgramme(session, epgId);
-      session.programmeClock = setInterval(updateProgrammeProgress, 1000);
+    if (!replay) {
+      if (epgId) refreshProgramme(session, epgId);
+      session.programmeClock = setInterval(function () {
+        updateProgrammeProgress();
+        // On webOS the seekable window grows without progress events during pause.
+        if (playSession === session && video.paused && !$('transport').hidden) updatePosition();
+      }, 1000);
     }
   }
 
@@ -1450,10 +1533,20 @@
     if ($('resolution').textContent !== size) $('resolution').textContent = size;
     $('timeline').hidden = session.direct === true;
     if (session.direct) {
-      $('pause').textContent = video.paused ? 'Folytatás' : 'Szünet';
+      $('pause').textContent = playbackPaused(session) ? 'Folytatás' : 'Szünet';
       $('pause').disabled = false;
-      $('position').textContent = session.bufferSeek ? (session.bufferSeek.ready ? 'Puffer · Szünet' : 'Puffer betöltése…') :
-        (session.bufferError || (video.paused ? 'Élő adás szünetel' : 'Élő adás'));
+      var pending = session.bufferSeek;
+      var status = session.bufferError || (video.paused ? 'Élő adás szünetel' : 'Élő adás');
+      if (pending) {
+        status = 'Puffer betöltése…';
+        if (pending.hold && pending.duration) {
+          status = 'Puffer · Szünet · −' + durationLabel(bufferLag(pending)) + ' az élő adástól · ' +
+            durationLabel(pending.duration) + ' elérhető';
+          $('timeline').hidden = false;
+          $('timeline').value = 100 * Math.max(0, 1 - bufferLag(pending) / pending.duration);
+        }
+      }
+      $('position').textContent = status;
       return;
     }
     var limits = range();
@@ -1477,6 +1570,7 @@
         session.bufferSeek = null;
         if (session.recording) session.recordingPaused = request.paused;
         if (!request.paused) playVideo();
+        else if (!video.paused) video.pause();
       }
     }
     if (session.bufferSeek) return;
@@ -1499,7 +1593,10 @@
     var position = behind < 8 ? 'Élő adás' : '−' + durationLabel(behind) + ' az élő adástól';
     if (!session.uuid) position = durationLabel(video.currentTime) + ' / ' + durationLabel(limits[1]);
     else if (session.sweet) position = 'SWEET.TV · ' + position;
-    else position = 'Puffer · ' + position + ' · ' + durationLabel(limits[1] - limits[0]) + ' elérhető';
+    else {
+      if (video.currentTime <= limits[0] + 1) position = 'A puffer eleje · −' + durationLabel(behind);
+      position = 'Puffer · ' + position + ' · ' + durationLabel(limits[1] - limits[0]) + ' elérhető';
+    }
     $('position').textContent = position;
   }
 
@@ -1530,11 +1627,15 @@
   }
 
   function requestBuffer(session, behind, paused, at, hold) {
-    if (!session.heartbeat) leaseBuffer(session);
     session.bufferError = '';
-    session.bufferSeek = { behind: Math.max(3, behind), paused: paused, at: at, hold: hold };
+    session.bufferSeek = {
+      behind: Math.max(3, behind), paused: paused, at: at || Date.now(), hold: hold, rewind: !hold
+    };
+    if (session.sweet) {
+      updateSweetLease(session);
+      if (!session.bufferSeek) return;
+    }
     $('position').textContent = 'Puffer betöltése…';
-    if (session.bufferUrl) prepareBuffer(session, session.bufferUrl);
     watchBuffer(session);
   }
 
@@ -1546,8 +1647,8 @@
     if (live && session.sweet && session.direct) {
       session.bufferSeek = null;
       session.pausedAt = null;
-      clearInterval(session.poll);
-      session.poll = null;
+      session.bufferError = '';
+      stopBufferWatch(session);
       var edge = range();
       if (edge) video.currentTime = Math.max(edge[0], edge[1] - 3);
       playVideo();
@@ -1555,10 +1656,25 @@
       if (!session.direct || video.paused || session.bufferSeek) startDirect(session);
     } else if (session.direct) {
       var pending = session.bufferSeek;
-      if (pending) requestBuffer(session, pending.behind - delta, pending.paused, pending.at);
-      else if (delta < 0) {
+      if (pending) {
+        pending.behind = Math.max(3, bufferLag(pending) - delta);
+        pending.at = Date.now();
+        pending.hold = false;
+        pending.rewind = delta < 0;
+        watchBuffer(session);
+      } else if (delta < 0) {
         var paused = session.pausedAt !== null;
         requestBuffer(session, (paused ? session.pauseLag : directLag()) - delta, video.paused, session.pausedAt);
+      } else if (delta > 0) {
+        var nativeRange = range();
+        if (nativeRange && video.currentTime < nativeRange[1] - 3) {
+          video.currentTime = Math.min(nativeRange[1] - 3, video.currentTime + delta);
+          session.bufferError = '';
+          if (video.paused) {
+            session.pauseLag = directLag();
+            session.pausedAt = Date.now();
+          }
+        }
       }
     } else if (session.bufferSeek) {
       var request = session.bufferSeek;
@@ -1609,9 +1725,9 @@
       } else if (video.paused) {
         if (session.direct && session.pausedAt !== null) {
           if (session.bufferSeek) {
-            session.bufferSeek.paused = false;
+            session.bufferSeek.paused = !session.bufferSeek.paused;
             session.bufferSeek.hold = false;
-            if (session.bufferUrl) prepareBuffer(session, session.bufferUrl);
+            watchBuffer(session);
           } else requestBuffer(session, session.pauseLag, false, session.pausedAt);
         } else playVideo();
       } else {
@@ -1621,7 +1737,6 @@
           session.pausedAt = Date.now();
           if (session.bufferSeek) {
             session.bufferSeek.paused = true;
-            session.bufferSeek.at = session.pausedAt;
           } else requestBuffer(session, session.pauseLag, true, session.pausedAt, true);
         }
       }
@@ -1642,7 +1757,7 @@
           clearTimeout(playSession.startTimer);
           // Start filling at the first frame, before the first remote
           // command. Failed starts and quality switches need no extra lease.
-          if (playSession.direct && !playSession.heartbeat) leaseBuffer(playSession);
+          if (playSession.direct && playSession.sweet) updateSweetLease(playSession);
           watchQuality(playSession);
           localStorage.setItem('lastChannel', String(playSession.channel));
           if (playSession.liveChannel.sweet) localStorage.setItem('lastSweetChannel', 'sweet-' + playSession.liveChannel.sweet);

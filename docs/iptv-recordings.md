@@ -36,6 +36,16 @@ for those programmes. A server channel or a visible button does not grant
 recording rights. The private proxy has a one-stream limit. A different
 concurrent recording or live buffer may require another source.
 
+Since 1.6.3, while paired live HLS plays directly, the TV checks the
+recording list for another channel whose first stream uses the proxy.
+Within 15 seconds of the scheduled start, or during that recording, it
+releases the background buffer and uses the short native seek range.
+It requests a fresh buffer when the conflict ends. The same Dispatcharr
+UUID can share its stream. Timers on independent primary streams leave
+the buffer running. If the TV is already playing from the server buffer
+it keeps that stream and Dispatcharr may need a backup for the recording.
+This behavior was tested with simulated timers.
+
 On 2026-12-24 the LG scheduled a one-minute M1 recording on the independent
 replacement stream. Dispatcharr completed it and remuxed 31,303,880 bytes.
 A separate REC test played from the beginning during capture at 1920×1080

@@ -66,7 +66,44 @@ async function post(path, body, token, device) {
   return reply.json();
 }
 
-function handler(client, { origin, key, peer }) {
+// FFmpeg probes every rendition of a master before writing its first TS
+// packet. Keep the highest ranked video and its matching audio group. Pass
+// unfamiliar playlists through unchanged via the original signed URL.
+function bufferPlaylist(text, base) {
+  const lines = text.split(/\r?\n/);
+  if (lines.some(l => l.startsWith('#EXT') &&
+      !/^#(?:EXTM3U$|EXT-X-(?:VERSION:\d+$|INDEPENDENT-SEGMENTS$|MEDIA:TYPE=AUDIO,|STREAM-INF:))/.test(l))) return;
+  const [best] = createSweetTV.rankedVariants(text, base);
+  if (!best || /,(?:VIDEO|SUBTITLES|CLOSED-CAPTIONS)=/.test(best.info)) return;
+  const keep = lines.filter(l => /^#(?:EXTM3U$|EXT-X-(?:VERSION:|INDEPENDENT-SEGMENTS))/.test(l));
+  const group = /,AUDIO="([^"]+)"/.exec(best.info);
+  if (group) {
+    const audio = lines.filter(l => l.startsWith('#EXT-X-MEDIA:') && /,GROUP-ID="([^"]+)"/.exec(l)?.[1] === group[1]);
+    let track = audio.find(l => /,LANGUAGE="(?:hu|hun)(?:-[^"]+)?"/i.test(l)) ||
+      audio.find(l => /,DEFAULT=YES(?:,|$)/.test(l)) || audio[0];
+    if (!track) return;
+    const uri = /,URI="([^"]+)"/.exec(track);
+    if (uri) {
+      const url = new URL(uri[1], base);
+      if (url.protocol !== 'https:' || url.username || url.password || url.href === base) return;
+      track = track.replace(uri[0], () => ',URI="' + url.href + '"');
+    }
+    keep.push(track.replace(',DEFAULT=NO', ',DEFAULT=YES').replace(',AUTOSELECT=NO', ',AUTOSELECT=YES'));
+  } else if (lines.some(l => l.startsWith('#EXT-X-MEDIA:'))) return;
+  return keep.concat(best.info, best.url, '').join('\n');
+}
+
+async function loadPlaylist(url, request) {
+  try {
+    // Send no credentials or provider API headers to the CDN.
+    const response = await request(url, { signal: AbortSignal.timeout(1500), redirect: 'error' });
+    if (response.ok) return bufferPlaylist(await response.text(), url);
+  } catch {
+    // The master can still be accessible from the Dispatcharr host.
+  }
+}
+
+function handler(client, { origin, key, peer, request = fetch }) {
   if (!/^[a-f0-9]{64}$/.test(key) || !peer || !/^http:\/\/[0-9.]+:\d+$/.test(origin)) {
     throw Error('Set proxy origin, private key and Dispatcharr address');
   }
@@ -98,6 +135,11 @@ function handler(client, { origin, key, peer }) {
         if (!channel) return deny(404);
         const media = await client.open(channel.sweet);
         if (media.dash || media.license || !media.url.startsWith('https://')) return deny(415);
+        const master = await loadPlaylist(media.url, request);
+        if (master) {
+          res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+          return res.end(master);
+        }
         res.writeHead(302, { Location: media.url });
         res.end();
       } else {
@@ -127,4 +169,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { handler, playlist, xmltv, storage };
+module.exports = { handler, playlist, xmltv, storage, bufferPlaylist };

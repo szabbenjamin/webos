@@ -11,13 +11,13 @@ const channels = [{ number: 1, id: 'sweet-11', sweet: 11, name: 'A & B\nHD' }];
 const entries = [{ tvg_id: 'sweet-11', title: 'R&B <1>', description: 'A\0B',
   start_time: '2026-01-01T22:30:00.000Z', end_time: '2026-01-02T00:05:00.000Z' }];
 
-async function proxy(t, peer = '127.0.0.1') {
+async function proxy(t, peer = '127.0.0.1', request = async () => new Response('', { status: 503 })) {
   const calls = [];
   const client = {
     catalogue: async () => { calls.push('guide'); return { channels, entries }; },
     open: async id => { calls.push(id); return { url: 'https://stream.test/' + calls.length }; }
   };
-  const server = http.createServer(handler(client, { key, origin, peer }));
+  const server = http.createServer(handler(client, { key, origin, peer, request }));
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => server.close());
   function get(path, secret = key) {
@@ -62,4 +62,56 @@ test('cache only the schedule and resolve fresh HLS addresses on each tune', asy
   assert.deepEqual(calls, ['guide', 11, 11]);
   client.open = async () => ({ dash: true, url: 'https://stream.test/protected' });
   assert.equal((await get('live/11.m3u8')).status, 415);
+});
+
+const high = '#EXT-X-STREAM-INF:BANDWIDTH=6000000,CODECS="avc1,mp4a",RESOLUTION=1920x1080';
+const low = '#EXT-X-STREAM-INF:BANDWIDTH=6200000,RESOLUTION=1280x720';
+
+test('Dispatcharr gets one HD variant and the matching Hungarian audio with absolute signed URLs', async t => {
+  const master = ['#EXTM3U', '#EXT-X-VERSION:3',
+    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="other",LANGUAGE="hu",URI="wrong.m3u8"',
+    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="main",LANGUAGE="df",DEFAULT=YES,URI="/default"',
+    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="main",LANGUAGE="hu",DEFAULT=NO,URI="sound?sig=a%2Bb"',
+    low, 'low.m3u8', high + ',AUDIO="main"', '/video?sig=b%2Bc'].join('\r\n');
+  const { get } = await proxy(t, undefined, async (url, opts) => {
+    assert.equal(url, 'https://stream.test/2');
+    assert.equal(opts.headers, undefined);
+    assert.equal(opts.redirect, 'error');
+    return new Response(master);
+  });
+  const r = await get('live/11.m3u8');
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get('cache-control'), 'no-store');
+  assert.equal(r.headers.get('content-type'), 'application/vnd.apple.mpegurl');
+  assert.equal(await r.text(), ['#EXTM3U', '#EXT-X-VERSION:3',
+    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="main",LANGUAGE="hu",DEFAULT=YES,URI="https://stream.test/sound?sig=a%2Bb"',
+    high + ',AUDIO="main"', 'https://stream.test/video?sig=b%2Bc', ''].join('\n'));
+});
+
+test('muxed audio stays in-band and non-Hungarian groups retain their default track', async t => {
+  let master = ['#EXTM3U', low, 'low', high, 'high'].join('\n');
+  const { get } = await proxy(t, undefined, async () => new Response(master));
+  assert.equal(await (await get('live/11.m3u8')).text(), ['#EXTM3U', high, 'https://stream.test/high', ''].join('\n'));
+  master = ['#EXTM3U', '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",URI="first"',
+    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",DEFAULT=YES,URI="second"', high + ',AUDIO="a"', 'high'].join('\n');
+  const body = await (await get('live/11.m3u8')).text();
+  assert.match(body, /URI="https:\/\/stream.test\/second"/);
+  assert.doesNotMatch(body, /first/);
+});
+
+test('slow, unsupported or incomplete manifests keep the original provider path', async t => {
+  let master;
+  const { get } = await proxy(t, undefined, async () => {
+    if (!master) throw Error('timeout');
+    return new Response(master);
+  });
+  for (const [i, body] of [null, '#EXTINF:4,\nseg.ts', high + ',AUDIO="missing"\nvideo',
+    '#EXT-X-SESSION-KEY:METHOD=AES-128\n' + high + '\nvideo',
+    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",URI="http://bad.test/sound"\n' + high + ',AUDIO="a"\nvideo'
+  ].entries()) {
+    master = body && '#EXTM3U\n' + body;
+    const r = await get('live/11.m3u8');
+    assert.equal(r.status, 302);
+    assert.equal(r.headers.get('location'), 'https://stream.test/' + (i + 2));
+  }
 });
