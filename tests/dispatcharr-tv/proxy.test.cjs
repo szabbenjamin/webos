@@ -3,7 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
-const { handler, playlist, xmltv } = require('../../tools/dispatcharr-tv/proxy/proxy.cjs');
+const { handler, playlist, xmltv, service } = require('../../tools/dispatcharr-tv/proxy/proxy.cjs');
 
 const key = 'f'.repeat(64);
 const origin = 'http://192.0.2.1:19218';
@@ -17,14 +17,18 @@ async function proxy(t, peer = '127.0.0.1', request = async () => new Response('
     catalogue: async () => { calls.push('guide'); return { channels, entries }; },
     open: async id => { calls.push(id); return { url: 'https://stream.test/' + calls.length }; }
   };
-  const server = http.createServer(handler(client, { key, origin, peer, request }));
+  const get = await serve(t, handler(client, { key, origin, peer, request }), peer);
+  return { get, calls, client };
+}
+
+async function serve(t, handle, peer = '127.0.0.1') {
+  const server = http.createServer(handle);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => server.close());
-  function get(path, secret = key) {
+  return function get(path, secret = key) {
     return fetch('http://127.0.0.1:' + server.address().port + '/' + secret + '/' + path,
       { redirect: 'manual', headers: { 'X-Forwarded-For': peer } });
-  }
-  return { get, calls, client };
+  };
 }
 
 test('stable channel ids, provider order and UTC XMLTV times with escaped metadata', () => {
@@ -62,6 +66,80 @@ test('cache only the schedule and resolve fresh HLS addresses on each tune', asy
   assert.deepEqual(calls, ['guide', 11, 11]);
   client.open = async () => ({ dash: true, url: 'https://stream.test/protected' });
   assert.equal((await get('live/11.m3u8')).status, 415);
+});
+
+function pairedStore() {
+  const saved = new Map();
+  const store = {
+    getItem: name => saved.get(name) || null,
+    setItem: (name, value) => saved.set(name, value),
+    removeItem: name => saved.delete(name)
+  };
+  const pair = (access, until) => store.setItem('sweetTV.session', JSON.stringify({
+    access, refresh: 'original', device: { uuid: 'proxy' }, until
+  }));
+  pair('first', Date.now() - 1);
+  return { store, pair };
+}
+
+test('an idle proxy renews when due, retries network failures and picks up a new pairing', async t => {
+  const { store, pair } = pairedStore();
+  const calls = [];
+  const send = async (path, data, access) => {
+    calls.push(path);
+    if (path === 'AuthenticationService/Token') {
+      assert.equal(data.refresh_token, 'original');
+      if (calls.length === 1) throw Error('offline');
+      return { access_token: 'second', refresh_token: 'rotated', expires_in: 3600 };
+    }
+    assert.equal(path, 'TvService/GetChannels');
+    return { status: 'OK', list: [{ id: 11, name: access === 'second' ? 'RTL' : 'TV2' }] };
+  };
+  const proxy = service(store, { key, origin, peer: '127.0.0.1' }, send);
+  await assert.rejects(proxy.renew(), /offline/);
+  await proxy.renew();
+  assert.equal(JSON.parse(store.getItem('sweetTV.session')).refresh, 'rotated');
+  const count = calls.length;
+  await proxy.renew();
+  assert.equal(calls.length, count);
+  const get = await serve(t, proxy.handle);
+  const list = () => get('playlist.m3u');
+  assert.match(await (await list()).text(), /,RTL\n/);
+  store.removeItem('sweetTV.session');
+  assert.equal((await list()).status, 502);
+  pair('third', Date.now() + 600000);
+  assert.match(await (await list()).text(), /,TV2\n/);
+});
+
+test('a concurrent tune and idle renewal use one refresh and open just the requested stream', async t => {
+  const { store } = pairedStore();
+  const started = Promise.withResolvers();
+  const token = Promise.withResolvers();
+  let refreshes = 0, opens = 0;
+  const proxy = service(store, {
+    key, origin, peer: '127.0.0.1', request: async () => new Response('', { status: 503 })
+  }, async (path, data, access) => {
+    if (path === 'AuthenticationService/Token') {
+      refreshes++;
+      started.resolve();
+      return token.promise;
+    }
+    assert.equal(access, 'second');
+    if (path === 'TvService/GetChannels') return { status: 'OK', list: [{ id: 11, name: 'RTL' }] };
+    assert.equal(path, 'TvService/OpenStream');
+    assert.equal(data.channel_id, 11);
+    opens++;
+    return { result: 'OK', scheme: 'HTTP_HLS', http_stream: { host: { address: 'stream.test' }, url: '/live' } };
+  });
+  const get = await serve(t, proxy.handle);
+  const tune = get('live/11.m3u8');
+  await Promise.race([started.promise, tune.then(() => assert.fail('tune skipped refresh'))]);
+  const renew = proxy.renew();
+  token.resolve({ access_token: 'second', refresh_token: 'rotated', expires_in: 3600 });
+  await renew;
+  assert.equal((await tune).status, 302);
+  assert.equal(refreshes, 1);
+  assert.equal(opens, 1);
 });
 
 const high = '#EXT-X-STREAM-INF:BANDWIDTH=6000000,CODECS="avc1,mp4a",RESOLUTION=1920x1080';

@@ -103,20 +103,20 @@ async function loadPlaylist(url, request) {
   }
 }
 
-function handler(client, { origin, key, peer, request = fetch }) {
+function handler(source, { origin, key, peer, request = fetch }) {
   if (!/^[a-f0-9]{64}$/.test(key) || !peer || !/^http:\/\/[0-9.]+:\d+$/.test(origin)) {
     throw Error('Set proxy origin, private key and Dispatcharr address');
   }
   // Restrict both the source IP and path. Never trust forwarded headers or the Host header.
   const root = origin + '/' + key;
   let cache;
-  function catalogue() {
-    if (!cache || Date.now() >= cache.until) {
+  function catalogue(client) {
+    if (!cache || cache.client !== client || Date.now() >= cache.until) {
       const request = client.catalogue(true, 100).then(data => {
         if (!data.channels.length) throw Error('Empty catalogue');
         return data;
       });
-      cache = { request, until: Date.now() + 300000 };
+      cache = { client, request, until: Date.now() + 300000 };
       request.catch(() => { if (cache?.request === request) cache = null; });
     }
     return cache.request;
@@ -128,8 +128,10 @@ function handler(client, { origin, key, peer, request = fetch }) {
     const parts = /^\/([a-f0-9]{64})\/(playlist\.m3u|epg\.xml|live\/([1-9]\d*)\.m3u8)$/.exec(req.url);
     if (req.socket.remoteAddress !== peer || !parts || !timingSafeEqual(Buffer.from(parts[1]), Buffer.from(key))) return deny(404);
     if (!['GET', 'HEAD'].includes(req.method)) return deny(405);
+    let client;
     try {
-      const data = await catalogue();
+      client = typeof source === 'function' ? source() : source;
+      const data = await catalogue(client);
       if (parts[3]) {
         const channel = data.channels.find(c => String(c.sweet) === parts[3]);
         if (!channel) return deny(404);
@@ -148,8 +150,31 @@ function handler(client, { origin, key, peer, request = fetch }) {
         res.end(epg ? xmltv(data) : playlist(data.channels, root));
       }
     } catch {
-      console.error(client.connected() ? 'SWEET.TV request failed' : 'SWEET.TV pairing required');
+      console.error(client && !client.connected() ? 'SWEET.TV pairing required' : 'SWEET.TV request failed');
       deny(502);
+    }
+  };
+}
+
+// Pairing writes the session from a separate process. Keep a single client
+// for concurrent refreshes, but never serve a previous login's cached guide.
+function service(store, options, send = post) {
+  let saved, client;
+  function currentClient() {
+    const current = store.getItem('sweetTV.session');
+    if (!client || current !== saved) {
+      saved = current;
+      client = createSweetTV(store, send);
+    }
+    return client;
+  }
+  return {
+    handle: handler(currentClient, options),
+    async renew() {
+      if (!currentClient().connected() || Date.now() < JSON.parse(saved).until) return;
+      // The client schedules renewal at 90% of the token lifetime. Exercise
+      // its normal refresh path while idle, without opening a stream.
+      await client.catalogue(true, 1);
     }
   };
 }
@@ -157,16 +182,20 @@ function handler(client, { origin, key, peer, request = fetch }) {
 if (require.main === module) {
   const store = storage('/state');
   // Pairing is interactive. The server never prints codes, account tokens or stream URLs.
-  const client = createSweetTV(store, post);
   if (process.argv[2] === 'pair') {
+    const client = createSweetTV(store, post);
     if (client.connected()) throw Error('Account already connected');
     client.connect(code => process.stdout.write(code + '\n'), () => console.log('Connected'),
       err => { console.error(err.message); process.exitCode = 1; });
   } else {
-    http.createServer(handler(client, {
+    const proxy = service(store, {
       origin: process.env.PROXY_ORIGIN, key: process.env.PROXY_KEY, peer: process.env.DISPATCHARR_IP
-    })).listen(8080, '0.0.0.0');
+    });
+    const renew = () => proxy.renew().catch(() => console.error('SWEET.TV session renewal failed'));
+    renew();
+    setInterval(renew, 60000).unref();
+    http.createServer(proxy.handle).listen(8080, '0.0.0.0');
   }
 }
 
-module.exports = { handler, playlist, xmltv, storage, bufferPlaylist };
+module.exports = { handler, playlist, xmltv, storage, bufferPlaylist, service };

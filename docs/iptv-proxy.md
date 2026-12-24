@@ -46,10 +46,31 @@ headers. LAN HTTP is intended for a trusted private network only.
 
 To update, copy the three files again and run `docker compose up -d
 --force-recreate` from the deployment directory. Keep the existing key
-and session. If the provider rejects the refresh token, stop the service
-and repeat pairing when the local session has been cleared. To retire the
-service, disable its two Dispatcharr sources first, run `docker compose down`
-and remove that device from the SWEET.TV account.
+and session. To retire the service, disable its two Dispatcharr sources
+first, run `docker compose down` and remove that device from the SWEET.TV
+account.
+
+## Session renewal
+
+At startup and once a minute the proxy checks the local renewal time.
+The shared client sets it at 90% of the access token lifetime. When due,
+a small guide request triggers normal renewal even if the TV is idle.
+This uses no live stream slot. A network failure leaves the session
+available for another attempt. The provider can still revoke a login.
+
+If direct TV works but Dispatcharr gets HTTP 502, check `docker compose
+logs --tail 20 proxy`. A `SWEET.TV pairing required` message means the
+server needs its own login. From the deployment directory run
+`docker compose run --rm -T --no-deps proxy node /app/proxy/proxy.cjs pair`
+and approve the code as above. The running proxy reads the new session
+on the next authorized request and drops the former guide cache.
+If Dispatcharr is still trying fallback streams, retune after pairing
+and check that the preferred stream is active and the playlist advances.
+
+On 2026-12-24 the first LG trial found this failure after a period of
+inactivity. Dispatcharr tried RTL HD three times, then two unavailable
+backups. Pairing again restored the buffer. The reason for the rejected
+renewal was not established.
 
 ## Dispatcharr 0.34.1
 
