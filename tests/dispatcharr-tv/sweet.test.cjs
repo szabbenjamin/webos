@@ -141,13 +141,16 @@ async function app(t, options = {}) {
   return state;
 }
 
+const panel = { screenWidth: 3840, screenHeight: 2160 };
+
 test('device code, merged list, now/next, HLS, Widevine and no DVR for device-only rows', async t => {
-  const s = await app(t);
+  const s = await app(t, { panel });
   const { page } = s;
   await page.click('#account-tab');
   await page.keyboard.press('Enter');
   await page.waitForSelector('#sweet-code');
   assert.equal(await page.textContent('#sweet-code'), '12345');
+  assert.deepEqual(s.calls[0].data.device.screen_info, { width: 3840, height: 2160, aspectRatio: 'AR_16_9' });
   await page.clock.fastForward(3100);
   await page.waitForSelector('#channels [data-channel="sweet-8"]');
   await page.keyboard.press('ArrowDown');
@@ -182,7 +185,6 @@ test('device code, merged list, now/next, HLS, Widevine and no DVR for device-on
   assert.deepEqual(s.leases, ['original']);
 });
 
-const panel = { screenWidth: 3840, screenHeight: 2160 };
 const master = [
   '#EXTM3U',
   '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",DEFAULT=YES,URI="sound.m3u8"',

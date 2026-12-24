@@ -36,9 +36,19 @@ On 2026-12-24 the LG on webOS 4.4 stayed at 854×480 on RTL HD for several
 minutes, even with a high [HLS starting bitrate](https://webostv.developer.lge.com/develop/guides/mediaoption-parameter).
 Opening the 1920×1080 variant produced 50 frames per second with an enabled
 Hungarian track. FFprobe also confirmed in-band Hungarian AAC on the
-1080p variants of RTL HD and TV2 HD. For troubleshooting, compare the
-decoded size to the current master and verify the selected media playlist
-advances. Keep signed URLs and session data private.
+1080p variants of RTL HD and TV2 HD. After installing 1.6.1 the LG
+started RTL automatically at 1920×1080 with Hungarian audio enabled.
+
+The provider rejected the previous session's refresh token with HTTP 401
+even with the old screen dimensions. Pairing again saved the 3840×2160
+profile and returned 168 channels. With that profile the TV ranked
+1920×1080, 1280×720 and 854×480 in that order for RTL HD live and replay,
+TV2 HD, Fireplace 4K and Aquarium 4K. None of these playlists offered
+2160p. A simulated playlist covers UHD selection in the browser tests.
+
+For troubleshooting, compare the decoded size to the current master and
+verify the selected media playlist advances. Keep signed URLs and session
+data private.
 
 ## One channel list in 1.6.0
 
