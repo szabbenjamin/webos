@@ -70,7 +70,11 @@ and check that the preferred stream is active and the playlist advances.
 On 2026-12-24 the first LG trial found this failure after a period of
 inactivity. Dispatcharr tried RTL HD three times, then two unavailable
 backups. Pairing again restored the buffer. The reason for the rejected
-renewal was not established.
+renewal was not established. After deployment, a separate check brought
+the renewal deadline forward in memory. The provider issued a new access
+token and the guide request succeeded while buffered RTL kept playing.
+The [proxy tests](../tests/dispatcharr-tv/proxy.test.cjs) simulate
+renewal during a tune, an offline retry and a replacement login.
 
 ## Dispatcharr 0.34.1
 

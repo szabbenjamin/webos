@@ -60,9 +60,30 @@ playlist about 90 seconds further back. Over a 65.5-second pause the
 playback position stayed at 74.902 seconds while the display changed from
 2:50 to 3:58 available. Resume advanced three seconds in three seconds.
 Another rewind held the pause and **Élő adás** returned within three
-seconds of live. All 11 installed LG files matched the package. First
-picture, audible Hungarian audio and long seeks on webOS still need a
-device check.
+seconds of live. All 11 installed LG files matched the package.
+
+### LG playback check on 2026-12-24
+
+On webOS 4.4 the time from channel selection to the first `playing` event
+was 1.21 seconds for TV2 and 1.32 seconds for RTL. Both direct streams
+decoded at 1920×1080 with an enabled `hu` audio track. These are tune
+times with the app open. The first server attempt required a new
+[proxy pairing](iptv-proxy.md#session-renewal) while direct playback worked.
+
+After pairing, Dispatcharr used RTL HD stream 174. With 128 seconds in
+the server playlist and 48 seconds in the direct window, three consecutive
+left key events switched the LG to the server HLS stream at 1920×1080.
+The first reported delay was 1:32. The native player exposed 1:56 of
+seekable media at that point. The TV kept an enabled audio track and the
+segments contained stereo AAC without a language tag.
+
+During a 66.2-second pause the frame stayed at 28.421 seconds. The
+displayed delay advanced from 1:36 to 2:44 and the available duration
+from 2:04 to 3:12. The timeline moved from 22.9% to 14.8%. Resume
+advanced to 33.485 seconds in about five seconds. A second pause and
+rewind moved from 43.521 to 13.521 seconds and held there. **Élő adás**
+resumed within five seconds of the buffer edge. The automated test
+also covers a programme boundary.
 
 ## SWEET.TV picture quality in 1.6.1
 

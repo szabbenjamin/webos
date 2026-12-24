@@ -713,6 +713,37 @@ test('paired catch-up channels accumulate rewinds across the native window and a
   assert.equal(await page.isVisible('#restart'), true);
 });
 
+test('three remote presses, a long pause and a rewind to the oldest LG frame stay on one buffer', async t => {
+  const { page, calls } = await pairedLive(t, { buffers: { first: { ready: true, url: buffer } } });
+  await page.evaluate(() => {
+    for (let i = 0; i < 3; i++) document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 37 }));
+  });
+  await page.waitForFunction(url => video.src === url, buffer);
+  const [time, paused] = await page.evaluate(() => bufferReady(0, 116));
+  assert.ok(Math.abs(time - 18) < 2, String(time));
+  assert.equal(paused, false);
+  await page.evaluate(() => {
+    video.currentTime = 28.421;
+    video.seekable.end = () => 124;
+  });
+  await page.keyboard.press('Enter');
+  assert.match(await page.textContent('#position'), /1:36.*2:04/);
+  await page.clock.fastForward(65000);
+  await page.evaluate(() => { video.seekable.end = () => 192; });
+  await page.clock.runFor(1100);
+  assert.match(await page.textContent('#position'), /2:44.*3:12/);
+  assert.deepEqual(await page.evaluate(() => [video.currentTime, video.paused]), [28.421, true]);
+  await page.keyboard.press('Enter');
+  assert.deepEqual(await page.evaluate(() => [video.currentTime, video.paused]), [28.421, false]);
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('ArrowLeft');
+  assert.deepEqual(await page.evaluate(() => [video.currentTime, video.paused]), [0, true]);
+  assert.match(await page.textContent('#position'), /A puffer eleje/);
+  await page.click('#edge');
+  assert.deepEqual(await page.evaluate(() => [video.currentTime, video.paused]), [189, false]);
+  assert.equal(calls.some(c => c.data.epg_id), false);
+});
+
 test('pause on a replay-restricted channel holds the frame, resumes in Dispatcharr and Live unpauses', async t => {
   const { page, leases, calls } = await pairedLive(t, { noForward: true, rows: mergedRows.slice(2),
     buffers: { proxy: { ready: true, url: buffer } } });
