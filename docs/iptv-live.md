@@ -24,6 +24,25 @@ retries temporary status errors three times with the same code. Phone
 confirmation alone does not establish a session. Check that the TV
 loads the channel list before leaving the pairing screen.
 
+On the Hungarian subscription, 1.4.1 completed pairing on the LG and loaded
+168 available channels. RTL HD and TV2 HD returned signed HLS addresses
+without a file extension. The TV stayed at zero decoded width when given
+those addresses directly, even though the master and variant playlists
+loaded correctly. Starting in 1.4.2 the app uses an explicit HTML
+`source` with `type="application/x-mpegURL"` for SWEET.TV HLS and removes
+it on tune or exit. Source errors return to the list. The login survived
+the update and the TV started TV2 HD automatically.
+
+On 2026-12-24 the installed 1.4.2 app tuned all 168 channels on this
+account sequentially on the LG. All returned HLS, with a nonzero video
+width, advancing media time and an enabled audio track. Median time from
+selection to the playback check was 2.75 seconds, including the check for
+more than 0.65 seconds of media progress. This short test does not verify
+audible output, sustained playback or 4K resolution. On RTL HD the clock
+held during pause, resumed, moved back 30 seconds and returned to live.
+The available range was about 48 seconds at that point. It varies with
+the provider playlist.
+
 The TV requests the entire list returned for the paired account, skips
 unavailable entries and duplicate IDs, and shows current and upcoming
 programmes where provided. **OK**, number keys and **P+ / P−** tune within
@@ -122,5 +141,5 @@ On 2026-12-24 the LG on webOS 4.4 loaded 160 Dispatcharr channels with
 1.4.0 installed. The TV displayed a SWEET.TV pairing code while the
 Dispatcharr mini-player continued. The browser accepted the Widevine key
 system request. A separate Chromium test played a generated clear DASH
-sample through the packaged player. Actual channel availability and
-license approval still need verification with a paired account.
+sample through the packaged player. The Widevine API check does not
+establish that a provider will grant a license.

@@ -23,10 +23,16 @@ async function app(t, options = {}) {
     }));
     if (opts.last) localStorage.setItem('lastChannel', opts.last);
     const media = HTMLMediaElement.prototype;
-    Object.defineProperty(media, 'src', {
-      get() { return this.dataset.source || ''; },
-      set(value) { this.dataset.source = value; }
-    });
+    for (const prototype of [media, HTMLSourceElement.prototype]) {
+      Object.defineProperty(prototype, 'src', {
+        get() { return this.dataset.source || ''; },
+        set(value) { this.dataset.source = value; }
+      });
+    }
+    // Chromium automatically selects a source on insertion, even when load() is stubbed.
+    document.addEventListener('error', event => {
+      if (event.target instanceof HTMLSourceElement && event.isTrusted) event.stopImmediatePropagation();
+    }, true);
     media.load = function () {};
     media.play = function () { return Promise.resolve(); };
     window.dashCalls = [];
@@ -79,7 +85,7 @@ async function app(t, options = {}) {
           const id = req.postDataJSON().channel_id;
           if (id === 11) return json({ result: 'NotAllowed' });
           const reply = () => json({ result: 'OK',
-            http_stream: { host: { address: 'cdn.test' }, url: id === 8 ? '/a.m3u8' : '/b.mpd' },
+            http_stream: { host: { address: 'cdn.test' }, url: id === 8 ? '/stream/opaque' : '/b.mpd' },
             ...(options.unknownDrm ? { scheme: 'HTTP_DASH', drm_type: 'UNSUPPORTED' }
               : id === 8 ? { scheme: 'HTTP_HLS' } : { scheme: 'HTTP_DASH',
               drm_type: 'DRM_WIDEVINE', license_server: 'https://license.test/provider' }) });
@@ -124,12 +130,14 @@ test('device code, entire entitled list, now/next, HLS, Widevine and no Dispatch
   assert.match(await page.textContent('#detail'), /Now.*Next/);
   assert.equal(await page.locator('#manual').count(), 0);
   await page.keyboard.press('Enter');
-  await page.waitForFunction(() => video.src === 'https://cdn.test/a.m3u8');
+  await page.waitForFunction(() => video.firstElementChild?.src === 'https://cdn.test/stream/opaque');
+  assert.equal(await page.getAttribute('video source', 'type'), 'application/x-mpegURL');
   assert.equal(await page.isVisible('#record'), false);
   await page.evaluate(() => video.dispatchEvent(new Event('playing')));
   assert.equal(await page.evaluate(() => localStorage.lastChannel), 'sweet-8');
   await page.keyboard.press('PageUp');
   await page.waitForFunction(() => dashCalls.length === 2);
+  assert.equal(await page.locator('video source').count(), 0);
   assert.deepEqual(await page.evaluate(() => dashCalls), [
     { 'com.widevine.alpha': { serverURL: 'https://license.test/provider' } }, 'https://cdn.test/b.mpd'
   ]);
@@ -178,7 +186,7 @@ test('a provider 500 after confirmation retries the existing code and keeps a st
 test('startup renews a rejected session, tunes the last SWEET channel even offline from Dispatcharr and allows logout', async t => {
   const s = await app(t, { signedIn: true, last: 'sweet-8', offline: true, expired: true });
   const { page } = s;
-  await page.waitForFunction(() => video.src === 'https://cdn.test/a.m3u8');
+  await page.waitForFunction(() => video.firstElementChild?.src === 'https://cdn.test/stream/opaque');
   assert.equal(s.refreshes, 1);
   assert.equal(s.calls.at(-1).token, 'Bearer second');
   await page.keyboard.press('Escape');
@@ -201,6 +209,7 @@ test('late response to the previous tune cannot replace the new channel', async 
   await (await previous).finished();
   await page.clock.fastForward(100);
   assert.equal(await page.evaluate(() => video.src), '');
+  assert.equal(await page.locator('video source').count(), 0);
   assert.match(await page.textContent('#player-title'), /TV2/);
 });
 
@@ -211,6 +220,23 @@ test('unsupported protection stays on the channel list and never starts the buff
   await page.waitForFunction(() => document.getElementById('message').textContent.includes('védett'));
   assert.equal(await page.isVisible('#player'), false);
   assert.equal(await page.evaluate(() => video.src), '');
+  assert.deepEqual(leases, []);
+});
+
+test('a failed native HLS source releases the player and cannot affect a subsequent tune', async t => {
+  const { page, leases } = await app(t, { signedIn: true, last: 'sweet-8' });
+  await page.waitForSelector('video source', { state: 'attached' });
+  await page.evaluate(() => {
+    window.failedSource = video.firstElementChild;
+    failedSource.dispatchEvent(new Event('error'));
+  });
+  assert.equal(await page.isVisible('#player'), false);
+  assert.equal(await page.locator('video source').count(), 0);
+  assert.match(await page.textContent('#message'), /SWEET.TV/);
+  await page.keyboard.press('2');
+  await page.waitForFunction(() => dashCalls.length === 2);
+  await page.evaluate(() => failedSource.dispatchEvent(new Event('error')));
+  assert.equal(await page.isVisible('#player'), true);
   assert.deepEqual(leases, []);
 });
 
@@ -225,7 +251,7 @@ test('catalogue outage leaves Dispatcharr available without signing out', async 
 
 test('mini-player restores the right list and focus after opening account settings', async t => {
   const { page } = await app(t, { signedIn: true, last: 'sweet-8' });
-  await page.waitForFunction(() => video.src === 'https://cdn.test/a.m3u8');
+  await page.waitForFunction(() => video.firstElementChild?.src === 'https://cdn.test/stream/opaque');
   await page.keyboard.press('Escape');
   await page.click('#sweet-account');
   await page.click('#video');

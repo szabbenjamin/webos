@@ -825,6 +825,7 @@
     clearTimeout(overlayTimer);
     if (ended.dash) ended.dash.reset();
     video.pause();
+    if (ended.source) video.removeChild(ended.source);
     video.removeAttribute('src');
     video.load();
     if (ended.uuid && !ended.sweet) writeLease(null).catch(function () {});
@@ -854,7 +855,15 @@
       }, 12000);
     }
     video.autoplay = !pendingSeek;
-    video.src = url;
+    if (session.sweet) {
+      // webOS 4.x cannot infer HLS from SWEET.TV's extensionless URLs.
+      var source = document.createElement('source');
+      source.type = 'application/x-mpegURL';
+      source.src = url;
+      source.onerror = function () { playerError(session, 'Nem érhető el a SWEET.TV élő adása.'); };
+      session.source = source;
+      video.appendChild(source);
+    } else video.src = url;
     video.load();
     if (!pendingSeek) playVideo();
   }
