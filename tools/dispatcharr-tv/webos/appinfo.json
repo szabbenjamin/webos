@@ -1,6 +1,6 @@
 {
   "id": "hu.winben.iptv",
-  "version": "1.3.9",
+  "version": "1.4.0",
   "vendor": "Winben",
   "type": "web",
   "main": "index.html",

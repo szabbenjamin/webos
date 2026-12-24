@@ -6,7 +6,35 @@ available, the TV can play it while the buffer fills. Pause and rewind use
 the server buffer. [DVR playback](iptv-recordings.md) has its own recovery
 logic.
 
-## Selecting a source in 1.3.9
+## SWEET.TV in 1.4.0
+
+Select **SWEET.TV → Párosítókód kérése**. Sign in at
+[SWEET.TV device pairing](https://sweet.tv/addDevice) on a phone or computer
+and confirm the code on the TV. The app waits up to five minutes. Choose
+**Új kód kérése** if the code expires. Leaving the tab cancels the wait.
+**SWEET.TV-fiók → Kijelentkezés** removes the local session and requests
+logout from the provider. The TV stores session tokens in the app's local
+storage. Keep those, the pairing code and temporary playback URLs private.
+
+The TV requests the entire list returned for the paired account, skips
+unavailable entries and duplicate IDs, and shows current and upcoming
+programmes where provided. **OK**, number keys and **P+ / P−** tune within
+that list. **Vissza** toggles the mini-player as on the **Élő TV** tab.
+Each provider keeps its own numbering. A successful tune saves the channel
+with a provider-specific ID for startup. Select **SWEET.TV** again to reload
+the list. Dispatcharr can be offline during SWEET.TV playback.
+
+This is an unofficial client. Provider availability, entitlements, stream
+formats, device limits and license approval can change. A channel being
+listed does not guarantee playback. The TV opens a fresh stream on each
+tune, using native HLS or the packaged dash.js player. For Widevine DASH,
+the TV's encrypted media implementation requests the provider's license.
+Unsupported protection and rejected requests return to the list. There is
+no Dispatcharr import, server buffer or DVR for this tab. Seeking is limited
+to the range the media player reports. See the [provider terms](https://sweet.tv/hu-hu/terms-of-use)
+and [LG streaming and DRM support](https://webostv.developer.lge.com/develop/specifications/streaming-protocol-drm).
+
+## Selecting a Dispatcharr source in 1.3.9 and later
 
 The private `window.IPTV_CONFIG.directStreams` object can map a Dispatcharr
 **stream ID** to an HTTP(S) HLS URL ending in `.m3u8`, optionally with a
@@ -60,9 +88,31 @@ also passed pause, resume and a 30-second rewind through Dispatcharr.
 RTL and TV2 still lacked a working feed in the configured provider at
 the time of this check.
 
+## Build and verification
+
+Package with Bash, curl, sha256sum, tar and the webOS CLI. Use private
+paths for both arguments. The script stages the client, the supplied
+[Dispatcharr configuration](iptv-recordings.md) and a checksum-verified
+copy of dash.js 4.7.4 with its licenses. Keep the resulting IPK private.
+
+```sh
+tools/dispatcharr-tv/package-webos.sh "$CONFIG_JS" "$PRIVATE_OUTPUT_DIR"
+```
+
 Run the browser tests with Node.js 22, Playwright Chromium and FFmpeg.
-The live tests simulate native media events and the Dispatcharr API.
+The live tests simulate native media events and both APIs. The SWEET.TV
+tests inspect the player configuration with a simulated license endpoint.
+To check an actual subscription, pair the TV, open channels from the
+account and check for decoded video, advancing playback and audio. Confirm
+that switching back to **Élő TV** restores the original channel list.
 
 ```sh
 node --test tests/dispatcharr-tv/*.test.cjs
 ```
+
+On 2026-12-24 the LG on webOS 4.4 loaded 160 Dispatcharr channels with
+1.4.0 installed. The TV displayed a SWEET.TV pairing code while the
+Dispatcharr mini-player continued. The browser accepted the Widevine key
+system request. A separate Chromium test played a generated clear DASH
+sample through the packaged player. Actual channel availability and
+license approval still need verification with a paired account.

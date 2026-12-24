@@ -23,6 +23,7 @@ p { margin: 0.45em 0 0.8em; }
 .daybar { margin: 0 0 0.65em; }
 .daybar button { margin-right: 0.4em; }
 #message { color: #a0f4dc; margin: 1vh 4vw 0; min-height: 1.2em; }
+#sweet-code { display: block; font-size: 2.2em; letter-spacing: 0.18em; color: #a0f4dc; margin: 0.4em 0; }
 #player, #video { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: #000; }
 #video { object-fit: contain; }
 .mini-player #player { top: auto; left: auto; right: 4vw; bottom: 4vh; width: 32vw; height: 18vw; outline: 2px solid #536274; box-shadow: 0 0.4em 1em rgba(0, 0, 0, 0.45); }

@@ -39,6 +39,7 @@ async function live(t, { streams = [99, 1], url = primary, noPlaylist = false, r
     switch (file) {
       case '/index.html':
       case '/tv.css':
+      case '/sweet.js':
       case '/tv.js': return route.fulfill({ path: root + file });
       case '/config.js': return route.fulfill({ contentType: 'text/javascript',
         body: 'window.IPTV_CONFIG=' + JSON.stringify(config) });

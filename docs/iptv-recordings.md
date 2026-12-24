@@ -35,8 +35,10 @@ Copy `tools/dispatcharr-tv/webos` to a private staging directory. Add a
 `config.js` defining `window.IPTV_CONFIG` with `base` (the Dispatcharr URL),
 `username`, `password` and optionally `playlist` (the source M3U URL for
 channel order and direct HLS startup). The live rewind feature also needs
-the matching server-side buffer worker. Package the staging directory
-with `ares-package`. Keep both the configuration and the resulting IPK
+the matching server-side buffer worker. From 1.4.0, use
+[`package-webos.sh`](iptv-live.md#build-and-verification) with this private
+configuration to include the SWEET.TV DASH player. The SWEET.TV tab
+does not offer server recordings. Keep both the configuration and the resulting IPK
 private. See [live TV startup](iptv-live.md) for preferred HLS streams,
 source outages and the live player tests.
 

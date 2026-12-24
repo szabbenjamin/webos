@@ -1,0 +1,192 @@
+// Device-code sign-in and live TV. Keep account tokens in the TV app's origin.
+window.SweetTV = (function () {
+  'use strict';
+
+  var key = 'sweetTV.session';
+  var expired = 'A SWEET.TV-be újra be kell jelentkezni.';
+  var account;
+  var refreshing;
+  var guide;
+  var pairing;
+  try { account = JSON.parse(localStorage.getItem(key)); } catch (ignore) {}
+
+  function post(path, data, token) {
+    return new Promise(function (resolve, reject) {
+      var xhr = new XMLHttpRequest();
+      xhr.open('POST', 'https://api.sweet.tv/' + path + '.json');
+      xhr.timeout = 10000;
+      xhr.setRequestHeader('Content-Type', 'application/json');
+      xhr.setRequestHeader('Accept-Language', 'hu');
+      if (token) xhr.setRequestHeader('Authorization', 'Bearer ' + token);
+      xhr.onload = function () {
+        if (xhr.status === 401) return resolve({ status: 'NoAuth' });
+        if (xhr.status === 200) {
+          try { resolve(JSON.parse(xhr.responseText)); return; } catch (ignore) {}
+        }
+        reject(new Error('SWEET.TV – sikertelen kérés (' + xhr.status + ').'));
+      };
+      xhr.onerror = xhr.ontimeout = function () { reject(new Error('A SWEET.TV nem érhető el.')); };
+      xhr.send(JSON.stringify(data));
+    });
+  }
+
+  function uuid() {
+    var bytes = crypto.getRandomValues(new Uint8Array(16));
+    bytes[6] = (bytes[6] & 15) | 64;
+    bytes[8] = (bytes[8] & 63) | 128;
+    return Array.prototype.map.call(bytes, function (n, i) {
+      return ([4, 6, 8, 10].indexOf(i) < 0 ? '' : '-') + ('0' + n.toString(16)).slice(-2);
+    }).join('');
+  }
+
+  function profile(id) {
+    return { type: 'DT_SmartTV', uuid: id, vendor: 'LG',
+      firmware: { versionCode: 10400, versionString: '1.4.0', modules: [] },
+      application: { type: 'AT_SWEET_TV_Player' },
+      screen_info: { width: 1920, height: 1080, aspectRatio: 'AR_16_9' },
+      supported_drm: { widevineModular: true, widevineClassic: false, playReady: false, fairPlay: false, aes128: false }
+    };
+  }
+
+  function save(device, result, refresh) {
+    if (!result.access_token) throw new Error(expired);
+    var next = { device: device, access: result.access_token, refresh: result.refresh_token || refresh,
+      until: Date.now() + (Number(result.expires_in) || 3600) * 900 };
+    localStorage.setItem(key, JSON.stringify(next));
+    account = next;
+    return next;
+  }
+
+  function cancel() {
+    if (pairing) clearTimeout(pairing.timer);
+    pairing = null;
+  }
+
+  function connect(showCode, done, failed) {
+    cancel();
+    var attempt = { device: profile(uuid()), deadline: Date.now() + 300000 };
+    pairing = attempt;
+    function fail(error) {
+      if (pairing !== attempt) return;
+      cancel();
+      failed(error);
+    }
+    function check() {
+      if (Date.now() >= attempt.deadline) return fail(new Error('Lejárt a kód. Kérj újat.'));
+      post('SigninService/GetStatus', { auth_code: attempt.code }).then(function (data) {
+        if (pairing !== attempt) return;
+        if (data.result === 'COMPLETED') {
+          save(attempt.device, data);
+          cancel();
+          done();
+        } else if (data.result === 'STARTED') attempt.timer = setTimeout(check, 3000);
+        else fail(new Error('A párosítás megszakadt. Kérj új kódot.'));
+      }).catch(fail);
+    }
+    post('SigninService/Start', { device: attempt.device }).then(function (data) {
+      if (pairing !== attempt) return;
+      if (!data.auth_code) throw new Error('Nem sikerült párosítókódot kérni.');
+      attempt.code = data.auth_code;
+      showCode(attempt.code);
+      attempt.timer = setTimeout(check, 3000);
+    }).catch(fail);
+  }
+
+  function disconnect() {
+    var old = account;
+    cancel();
+    localStorage.removeItem(key);
+    account = refreshing = guide = null;
+    if (old && old.refresh) post('SigninService/Logout', { refresh_token: old.refresh }).catch(function () {});
+  }
+
+  function session(force) {
+    if (!account) return Promise.reject(new Error(expired));
+    if (refreshing) return refreshing;
+    if (!force && Date.now() < account.until) return Promise.resolve(account);
+    var old = account;
+    var request = post('AuthenticationService/Token', { device: old.device, refresh_token: old.refresh })
+      .then(function (data) {
+        if (old !== account) throw new Error(expired);
+        if (!data.access_token) {
+          disconnect();
+          throw new Error(expired);
+        }
+        return save(old.device, data, old.refresh);
+      });
+    refreshing = request;
+    function clear() { if (refreshing === request) refreshing = null; }
+    request.then(clear, clear);
+    return request;
+  }
+
+  function tv(path, body) {
+    function send(auth, retry) {
+      return post('TvService/' + path, body, auth.access).then(function (data) {
+        if (!account || account.device !== auth.device) throw new Error(expired);
+        if (data.status !== 'NoAuth' && data.result !== 'NoAuth' && data.code !== 16) return data;
+        if (!retry) throw new Error(expired);
+        return session(account === auth).then(function (renewed) { return send(renewed, false); });
+      });
+    }
+    return session().then(function (auth) { return send(auth, true); });
+  }
+
+  function catalogue(force) {
+    if (!force && guide && Date.now() < guide.until) return guide.request;
+    var next = { until: Date.now() + 60000 };
+    guide = next;
+    next.request = tv('GetChannels', {
+      epg_current_time: Math.floor(Date.now() / 1000), epg_limit_prev: 1, epg_limit_next: 3,
+      need_list: true, need_epg: true, need_categories: false, need_offsets: false,
+      need_icons: false, need_big_icons: false, need_hash: false
+    }).then(function (data) {
+      if (data.status !== 'OK' || !Array.isArray(data.list)) throw new Error('Nem érhető el a SWEET.TV csatornalistája.');
+      var channels = [];
+      var entries = [];
+      var seen = Object.create(null);
+      data.list.forEach(function (item) {
+        var id = 'sweet-' + item.id;
+        if (seen[id] || item.available === false || !/^[1-9]\d*$/.test(item.id)) return;
+        seen[id] = true;
+        channels.push({ id: id, uuid: id, sweet: Number(item.id), name: item.name || id, number: channels.length + 1 });
+        (item.epg || []).forEach(function (ep) {
+          if (!ep.time_start || !ep.time_stop) return;
+          entries.push({ tvg_id: id, id: ep.id || ep.time_start, title: ep.text || ep.title,
+            description: ep.description, start_time: new Date(ep.time_start * 1000).toISOString(),
+            end_time: new Date(ep.time_stop * 1000).toISOString() });
+        });
+      });
+      return { channels: channels, entries: entries };
+    }).catch(function (error) {
+      if (guide === next) guide = null;
+      throw error;
+    });
+    return next.request;
+  }
+
+  function open(id) {
+    return tv('OpenStream', { channel_id: id, multistream: true }).then(function (data) {
+      if (data.result !== 'OK') throw new Error('A SWEET.TV nem engedélyezte a csatorna lejátszását.');
+      var stream = data.http_stream || {};
+      var host = stream.host && stream.host.address;
+      if (!host || !/^[a-z0-9.-]+(:\d+)?$/i.test(host) || !/^\//.test(stream.url)) {
+        throw new Error('Érvénytelen SWEET.TV-adáscím.');
+      }
+      var media = { url: 'https://' + host + stream.url };
+      if (data.scheme === 'HTTP_HLS' && !data.drm_type) return media;
+      if (data.scheme === 'HTTP_DASH') {
+        media.dash = true;
+        if (!data.drm_type) return media;
+        if (data.drm_type === 'DRM_WIDEVINE' && /^https:\/\//i.test(data.license_server)) {
+          media.license = data.license_server;
+          return media;
+        }
+      }
+      throw new Error('Ezt a védett adást a SWEET.TV saját alkalmazásában lehet megnyitni.');
+    });
+  }
+
+  return { connected: function () { return !!account; }, connect: connect, cancel: cancel,
+    disconnect: disconnect, catalogue: catalogue, open: open };
+}());
