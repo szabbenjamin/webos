@@ -3,6 +3,8 @@ window.SweetTV = (function () {
   'use strict';
 
   var key = 'sweetTV.session';
+  // Match the device-code protocol used by the community Kodi client.
+  var protocolVersion = '3.7.1';
   var expired = 'A SWEET.TV-be újra be kell jelentkezni.';
   var account;
   var refreshing;
@@ -17,15 +19,22 @@ window.SweetTV = (function () {
       xhr.timeout = 10000;
       xhr.setRequestHeader('Content-Type', 'application/json');
       xhr.setRequestHeader('Accept-Language', 'hu');
+      xhr.setRequestHeader('X-Device', '1;22;0;2;' + protocolVersion);
       if (token) xhr.setRequestHeader('Authorization', 'Bearer ' + token);
       xhr.onload = function () {
         if (xhr.status === 401) return resolve({ status: 'NoAuth' });
         if (xhr.status === 200) {
           try { resolve(JSON.parse(xhr.responseText)); return; } catch (ignore) {}
         }
-        reject(new Error('SWEET.TV – sikertelen kérés (' + xhr.status + ').'));
+        var error = new Error('SWEET.TV – sikertelen kérés (' + xhr.status + ').');
+        error.transient = xhr.status >= 500;
+        reject(error);
       };
-      xhr.onerror = xhr.ontimeout = function () { reject(new Error('A SWEET.TV nem érhető el.')); };
+      xhr.onerror = xhr.ontimeout = function () {
+        var error = new Error('A SWEET.TV nem érhető el.');
+        error.transient = true;
+        reject(error);
+      };
       xhr.send(JSON.stringify(data));
     });
   }
@@ -39,9 +48,16 @@ window.SweetTV = (function () {
     }).join('');
   }
 
-  function profile(id) {
-    return { type: 'DT_SmartTV', uuid: id, vendor: 'LG',
-      firmware: { versionCode: 10400, versionString: '1.4.0', modules: [] },
+  function profile() {
+    // Keep an installation ID across retries. The API also expects a MAC-shaped
+    // device ID. Use a locally administered address, never the TV's network MAC.
+    var id = localStorage.getItem('sweetTV.device') || uuid();
+    localStorage.setItem('sweetTV.device', id);
+    return { type: 'DT_AndroidTV', uuid: id, vendor: 'unknown',
+      mac: '02:' + id.slice(-10).match(/../g).join(':'), sub_type: 'DST_Unknown',
+      guid: '', system: '', advertisingId: id,
+      system_info: { network_connection_type: 'NCT_Unknown', os_version: '23', total_memory: 2, hardware: '' },
+      firmware: { versionCode: 1301, versionString: protocolVersion, modules: [] },
       application: { type: 'AT_SWEET_TV_Player' },
       screen_info: { width: 1920, height: 1080, aspectRatio: 'AR_16_9' },
       supported_drm: { widevineModular: true, widevineClassic: false, playReady: false, fairPlay: false, aes128: false }
@@ -64,7 +80,7 @@ window.SweetTV = (function () {
 
   function connect(showCode, done, failed) {
     cancel();
-    var attempt = { device: profile(uuid()), deadline: Date.now() + 300000 };
+    var attempt = { device: profile(), deadline: Date.now() + 300000, failures: 0 };
     pairing = attempt;
     function fail(error) {
       if (pairing !== attempt) return;
@@ -75,13 +91,19 @@ window.SweetTV = (function () {
       if (Date.now() >= attempt.deadline) return fail(new Error('Lejárt a kód. Kérj újat.'));
       post('SigninService/GetStatus', { auth_code: attempt.code }).then(function (data) {
         if (pairing !== attempt) return;
+        attempt.failures = 0;
         if (data.result === 'COMPLETED') {
           save(attempt.device, data);
           cancel();
           done();
         } else if (data.result === 'STARTED') attempt.timer = setTimeout(check, 3000);
         else fail(new Error('A párosítás megszakadt. Kérj új kódot.'));
-      }).catch(fail);
+      }).catch(function (error) {
+        if (pairing !== attempt) return;
+        if (error.transient && ++attempt.failures <= 3) {
+          attempt.timer = setTimeout(check, attempt.failures * 3000);
+        } else fail(error);
+      });
     }
     post('SigninService/Start', { device: attempt.device }).then(function (data) {
       if (pairing !== attempt) return;

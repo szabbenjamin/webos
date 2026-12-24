@@ -52,7 +52,12 @@ async function app(t, options = {}) {
       const now = Math.floor(Date.now() / 1000);
       switch (file) {
         case '/SigninService/Start.json': return json({ result: 'OK', auth_code: '12345' });
-        case '/SigninService/GetStatus.json': return json({ result: 'COMPLETED', access_token: 'first', refresh_token: 'private' });
+        case '/SigninService/GetStatus.json':
+          if (options.tempError && !state.failed) {
+            state.failed = true;
+            return route.fulfill({ status: 500, json: { code: 13 } });
+          }
+          return json({ result: 'COMPLETED', access_token: 'first', refresh_token: 'private' });
         case '/SigninService/Logout.json': return json({ result: 'OK' });
         case '/AuthenticationService/Token.json':
           state.refreshes++;
@@ -152,6 +157,22 @@ test('leaving sign-in cancels polling and restores the original list', async t =
   await page.clock.fastForward(8000);
   assert.deepEqual(calls.map(c => c.file), ['/SigninService/Start.json']);
   assert.match(await page.textContent('#channels'), /Normal/);
+});
+
+test('a provider 500 after confirmation retries the existing code and keeps a stable TV identity', async t => {
+  const { page, calls } = await app(t, { tempError: true });
+  await page.click('#sweet-tab');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('#sweet-code');
+  await page.click('#detail button');
+  await page.waitForSelector('#sweet-code');
+  const attempts = calls.filter(c => c.file.endsWith('/Start.json'));
+  assert.equal(attempts.length, 2);
+  assert.deepEqual(attempts[0].data.device, attempts[1].data.device);
+  assert.match(attempts[0].data.device.mac, /^02(:[0-9a-f]{2}){5}$/);
+  await page.clock.runFor(7000);
+  await page.waitForSelector('#channels [data-channel="sweet-8"]');
+  assert.deepEqual(calls.filter(c => c.file.endsWith('/GetStatus.json')).map(c => c.data.auth_code), ['12345', '12345']);
 });
 
 test('startup renews a rejected session, tunes the last SWEET channel even offline from Dispatcharr and allows logout', async t => {

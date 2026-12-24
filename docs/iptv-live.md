@@ -6,7 +6,7 @@ available, the TV can play it while the buffer fills. Pause and rewind use
 the server buffer. [DVR playback](iptv-recordings.md) has its own recovery
 logic.
 
-## SWEET.TV in 1.4.0
+## SWEET.TV in 1.4.0 and later
 
 Select **SWEET.TV → Párosítókód kérése**. Sign in at
 [SWEET.TV device pairing](https://sweet.tv/addDevice) on a phone or computer
@@ -15,6 +15,14 @@ and confirm the code on the TV. The app waits up to five minutes. Choose
 **SWEET.TV-fiók → Kijelentkezés** removes the local session and requests
 logout from the provider. The TV stores session tokens in the app's local
 storage. Keep those, the pairing code and temporary playback URLs private.
+
+Version 1.4.1 uses the [community Kodi integration's device-code format](https://github.com/david-hazi/plugin.video.sweettv)
+after the provider returned HTTP 500 on the original Smart TV status
+request following confirmation. The device may appear as Android TV in
+the account. The TV keeps a random installation ID across attempts. It
+retries temporary status errors three times with the same code. Phone
+confirmation alone does not establish a session. Check that the TV
+loads the channel list before leaving the pairing screen.
 
 The TV requests the entire list returned for the paired account, skips
 unavailable entries and duplicate IDs, and shows current and upcoming
