@@ -744,6 +744,34 @@ test('three remote presses, a long pause and a rewind to the oldest LG frame sta
   assert.equal(calls.some(c => c.data.epg_id), false);
 });
 
+test('three rapid rewinds from live on an existing LG buffer seek 90 seconds without reloading', async t => {
+  const { page, calls } = await pairedLive(t, { buffers: { first: { ready: true, url: buffer } } });
+  await page.keyboard.press('ArrowLeft');
+  await page.waitForFunction(url => video.src === url, buffer);
+  const reloads = await page.evaluate(() => {
+    bufferReady(0, 128);
+    video.currentTime = 127.617;
+    const load = video.load;
+    let count = 0;
+    video.load = () => { count++; load.call(video); };
+    const left = () => document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 37 }));
+    left();
+    // The second and third keys arrive before webOS finishes the first seek.
+    Object.defineProperty(video, 'seeking', { value: true, writable: true });
+    left();
+    left();
+    video.seeking = false;
+    video.dispatchEvent(new Event('seeked'));
+    video.load = load;
+    return count;
+  });
+  assert.equal(reloads, 0);
+  assert.ok(Math.abs(await page.evaluate(() => video.currentTime) - 37.617) < 0.001);
+  assert.match(await page.textContent('#position'), /Puffer.*1:30.*2:08/);
+  assert.deepEqual(await page.evaluate(() => [video.src, video.paused, video.muted]), [buffer, false, false]);
+  assert.equal(calls.some(c => c.data.epg_id), false);
+});
+
 test('pause on a replay-restricted channel holds the frame, resumes in Dispatcharr and Live unpauses', async t => {
   const { page, leases, calls } = await pairedLive(t, { noForward: true, rows: mergedRows.slice(2),
     buffers: { proxy: { ready: true, url: buffer } } });

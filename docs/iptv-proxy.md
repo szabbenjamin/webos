@@ -76,6 +76,11 @@ token and the guide request succeeded while buffered RTL kept playing.
 The [proxy tests](../tests/dispatcharr-tv/proxy.test.cjs) simulate
 renewal during a tune, an offline retry and a replacement login.
 
+The proxy kept running overnight. On 2026-12-25 the stored session
+had renewed at 08:20 local time. At 10:07 Dispatcharr was using RTL HD
+stream 174 for the [LG audio check](iptv-live.md#hungarian-audio-and-repeat-rewind-on-2026-12-25)
+without another pairing.
+
 ## Dispatcharr 0.34.1
 
 Use the base address `http://<PROXY_IP>:19218/<PROXY_KEY>` for these

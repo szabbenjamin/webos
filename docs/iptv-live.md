@@ -85,6 +85,20 @@ rewind moved from 43.521 to 13.521 seconds and held there. **Élő adás**
 resumed within five seconds of the buffer edge. The automated test
 also covers a programme boundary.
 
+### Hungarian audio and repeat rewind on 2026-12-25
+
+The viewer confirmed Hungarian speech on RTL both after rewinding and
+after resuming from a 66.3-second pause. Dispatcharr was already playing
+RTL HD stream 174. Three consecutive left key events moved the LG from
+127.617 to 37.617 seconds in the same 128-second window. The picture
+stayed at 1920×1080 with an enabled stereo AAC track. The remuxed audio
+still had no language tag, so the listening check mattered.
+
+The pause held at 56.873 seconds as the displayed delay grew from 1:31
+to 2:35 and the available duration from 2:28 to 3:32. Five seconds after
+resume, the position was 61.819 seconds. **Élő adás** returned to the
+live RTL buffer and playback continued.
+
 ## SWEET.TV picture quality in 1.6.1
 
 Open the playback controls with **↓** to see the decoded video size beside
