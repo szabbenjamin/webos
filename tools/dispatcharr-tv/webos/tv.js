@@ -32,6 +32,7 @@
   var loginPending;
   var leaseWrite = Promise.resolve();
   var releasedProxy;
+  var bufferStarting = 'A szerverpuffer még épül. A tévé pufferét használjuk.';
   var recordingList = [];
   var recordingsByChannel = Object.create(null);
   var recordingsPending;
@@ -1140,9 +1141,10 @@
       var limits = range();
       if (limits) {
         var target = bufferTarget(request, limits);
-        if (request.rewind) target = Math.max(limits[0], Math.min(video.currentTime, target));
-        video.currentTime = target;
-        if (target <= limits[0]) text += ' · A puffer eleje';
+        // webOS may still be playing an older frame after the seekable
+        // range has advanced. Seeking to its new start would jump ahead.
+        if (request.rewind) target = Math.min(video.currentTime, target);
+        if (target !== video.currentTime) video.currentTime = target;
       }
       session.pausedAt = request.paused ? Date.now() : null;
       if (request.paused) session.pauseLag = directLag();
@@ -1161,7 +1163,10 @@
       xhr.timeout = 3500;
       xhr.onload = function () {
         var seconds = 0;
+        var target = 0;
         if (xhr.status === 200 && xhr.responseText.indexOf('#EXTM3U') === 0) {
+          var targetTag = /^#EXT-X-TARGETDURATION:(\d+)/m.exec(xhr.responseText);
+          if (targetTag && !/^#EXT-X-ENDLIST/m.test(xhr.responseText)) target = Number(targetTag[1]);
           var duration = 0;
           xhr.responseText.split(/\r?\n/).forEach(function (line) {
             var match = /^#EXTINF:(\d+(?:\.\d+)?),/.exec(line);
@@ -1172,9 +1177,11 @@
             }
           });
         }
-        resolve(seconds);
+        // The LG holds back three target durations from the live edge.
+        // A valid but very short playlist can have no seekable span yet.
+        resolve(seconds ? Math.max(0, seconds - 3 * target) : null);
       };
-      xhr.onerror = xhr.ontimeout = function () { resolve(0); };
+      xhr.onerror = xhr.ontimeout = function () { resolve(null); };
       xhr.send();
     });
   }
@@ -1250,16 +1257,18 @@
         return bufferDuration(url).then(function (duration) {
           if (!active() || session.bufferSeek !== request) return;
           request.duration = duration;
+          if (duration === null) return deadline();
+          var limits = range();
+          if (!request.hold && limits) {
+            var earliest = request.rewind ? Math.min(video.currentTime, limits[0]) : limits[0];
+            if (duration < Math.min(bufferLag(request), limits[1] - earliest)) return keepNative(session, bufferStarting);
+          }
           if (!duration) return deadline();
           ready();
           if (request.hold) {
             request.manifest = url;
             request.checkedAt = Date.now();
             return updatePosition();
-          }
-          var limits = range();
-          if (limits && duration < Math.min(bufferLag(request), limits[1] - limits[0])) {
-            return keepNative(session, 'A szerverpuffer még épül. A tévé pufferét használjuk.');
           }
           prepareBuffer(session, url);
         });
@@ -1587,6 +1596,11 @@
       $('pause').disabled = false;
       var pending = session.bufferSeek;
       var status = session.bufferError || (video.paused ? 'Élő adás szünetel' : 'Élő adás');
+      if (session.bufferError && video.seekable.length) {
+        var native = range();
+        if (video.currentTime <= native[0] + 1) status += ' · A puffer eleje';
+        status += ' · ' + durationLabel(native[1] - native[0]) + ' elérhető';
+      }
       if (pending) {
         status = 'Puffer betöltése…';
         if (pending.hold && pending.duration) {
@@ -1684,6 +1698,11 @@
     if (session.sweet) {
       updateSweetLease(session);
       if (!session.bufferSeek) return;
+      // The old channel still owns the server slot. Use the already
+      // playable TV window without cancelling the queued background lease.
+      if (session.pendingLease && !hold && video.seekable.length) {
+        return keepNative(session, bufferStarting);
+      }
     }
     $('position').textContent = 'Puffer betöltése…';
     watchBuffer(session);

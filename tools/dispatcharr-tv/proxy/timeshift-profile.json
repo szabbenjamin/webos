@@ -1,0 +1,7 @@
+{
+  "name": "SWEET.TV HD timeshift",
+  "command": "ffmpeg",
+  "parameters": "-nostdin -loglevel warning -user_agent curl/8.14.1 -http_persistent 0 -http_multiple 0 -rw_timeout 10000000 -live_start_index -8 -analyzeduration 1500000 -probesize 1500000 -i {streamUrl} -sn -dn -c copy -mpegts_flags +pat_pmt_at_frames+resend_headers -f mpegts pipe:1",
+  "is_active": true,
+  "user_agent": null
+}

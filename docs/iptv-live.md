@@ -1,5 +1,47 @@
 # Live TV startup on LG webOS
 
+## Rewind from the first picture in 1.6.5
+
+The [Dispatcharr profile](iptv-proxy.md#capturing-the-first-picture-in-165)
+now starts further back in the provider's live playlist. This covers the
+wait for the previous channel to release the server slot. The TV can keep
+starting direct video immediately. During that handover **◀** rewinds in
+the TV's own window straight away. It leaves the new server buffer
+scheduled. Press **◀** again later to reach further back.
+
+The LG holds back three target durations from the live end of HLS.
+For example, the tested 52-second playlist exposed only 40 seconds on
+webOS 4.4. Before switching sources the player subtracts this margin
+from complete segments in an open playlist. It keeps the TV window
+when that can reach further towards the requested time. Once the server
+video loads, the player uses the decoder's actual range.
+
+When using the TV as a fallback, the controls show the native window
+length. **A puffer eleje** follows the current position. If the moving
+window has passed the frame still playing, the player skips the seek
+to the new window start that used to jump ahead.
+
+On 2026-12-25 the old server feed on TV2 started four 4-second segments
+after the first picture shown on the LG. Matching the video keyframes
+across the direct and server feeds confirmed the new server window
+started 8 seconds before that picture on TV2 and 8–12 seconds before it
+on RTL. This check compares video content independently of the timestamps
+assigned by the server.
+
+On the installed 1.6.5 build, TV2 started in 1.151 seconds and RTL in
+1.159 seconds. Both opened at 1920×1080 with the Hungarian track enabled.
+A 30-second rewind about 2.3 seconds after each channel change used the
+TV immediately. Both server windows included eight seconds before the
+first picture. On TV2 the LG kept playing at 32.745 seconds when its
+native window had advanced to 36–84 seconds. Another rewind no longer
+forced a seek to 36 seconds.
+
+After 106.7 seconds on TV2, three left presses reached the server window.
+Further presses reached its start, 112 seconds from the edge. On RTL a
+five-second pause resumed on the server. At 64.2 seconds after tuning, the
+LG could seek to the beginning of a 64-second window. Both returned to
+live playback.
+
 ## Fast SWEET.TV channel changes in 1.6.4
 
 The TV and the [Dispatcharr proxy](iptv-proxy.md#session-renewal) have
@@ -43,8 +85,8 @@ reported 1920×1080 with the Hungarian (`hu`) audio track enabled.
 
 ## Dispatcharr rewind for SWEET.TV in 1.6.3
 
-The paired TV starts live HLS directly at the selected quality. From the
-first frame it also asks Dispatcharr to buffer the channel, including
+The paired TV starts live HLS directly at the selected quality. At the
+first frame it also schedules the Dispatcharr buffer, including
 channels that advertise catch-up. The server keeps a rolling window of up
 to two hours from tuning, subject to available storage and stream slots.
 Channel changes release the previous window. Opening the small player

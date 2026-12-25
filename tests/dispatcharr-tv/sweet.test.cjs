@@ -637,8 +637,9 @@ test('paired TV2 plays immediately while its buffer waits for RTL to release the
     video.dispatchEvent(new Event('playing'));
   });
   assert.match(await page.textContent('#player-title'), /TV2/);
-  // A stale ready flag must not satisfy a rewind before the new lease.
-  await page.keyboard.press('ArrowLeft');
+  // A stale ready flag must not satisfy a resume before the new lease.
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');
   await page.clock.fastForward(7100);
   assert.deepEqual(leases, ['first', null]);
   const released = page.waitForResponse(r => r.request().method() === 'PUT');
@@ -649,6 +650,27 @@ test('paired TV2 plays immediately while its buffer waits for RTL to release the
   assert.equal(await currentSource(page), 'https://cdn.test/b.mpd');
   await page.clock.fastForward(3000);
   await page.waitForFunction(url => video.src === url, buffer);
+  assert.deepEqual(leases, ['first', null, 'second']);
+});
+
+test('rewind during the proxy handover uses the TV immediately and leaves the new buffer scheduled', async t => {
+  const { page, leases } = await pairedLive(t, { allHls: true });
+  const released = page.waitForResponse(r => r.request().method() === 'PUT' && r.request().postDataJSON().tvs.lg.uuid === null);
+  await page.keyboard.press('PageUp');
+  await (await released).finished();
+  await page.waitForFunction(() => video.firstElementChild?.src === 'https://cdn.test/b.mpd');
+  await page.evaluate(() => {
+    bufferReady(0, 48);
+    video.play();
+    video.dispatchEvent(new Event('playing'));
+  });
+  await page.keyboard.press('ArrowLeft');
+  assert.ok(Math.abs((await page.evaluate(() => video.currentTime)) - 15) < 1);
+  assert.match(await page.textContent('#position'), /0:48 elérhető/);
+  assert.deepEqual(leases, ['first', null]);
+  const started = page.waitForResponse(r => r.request().method() === 'PUT' && r.request().postDataJSON().tvs.lg.uuid === 'second');
+  await page.clock.fastForward(7000);
+  await started;
   assert.deepEqual(leases, ['first', null, 'second']);
 });
 
@@ -664,7 +686,9 @@ test('server-only TV2 starts after RTL releases the single slot', async t => {
   await (await released).finished();
   await page.clock.fastForward(5000);
   assert.deepEqual(leases, ['first', null]);
+  const started = page.waitForResponse(r => r.request().method() === 'PUT' && r.request().postDataJSON().tvs.lg.uuid === 'second');
   await page.clock.fastForward(2000);
+  await started;
   await page.waitForFunction(url => video.src === url, buffer);
   assert.deepEqual(leases, ['first', null, 'second']);
   assert.match(await page.textContent('#player-title'), /TV2/);
@@ -683,7 +707,11 @@ test('rapid unpaired switches cancel a pending buffer and keep the original chan
   await page.clock.fastForward(3000);
   assert.deepEqual(leases, ['first', null]);
   assert.match(await page.textContent('#position'), /SWEET.TV-fiók/);
+  // Both mock URLs are identical. Wait for the retune before observing
+  // the next PUT, otherwise the retune itself can look like a heartbeat.
+  const resumed = page.waitForResponse(r => r.request().method() === 'PUT' && r.request().postDataJSON().tvs.lg.uuid === 'first');
   await page.keyboard.press('PageDown');
+  await resumed;
   await page.waitForFunction(url => video.src === url, buffer);
   await page.evaluate(() => video.dispatchEvent(new Event('playing')));
   const heartbeat = page.waitForResponse(r => r.request().method() === 'PUT' && r.request().postDataJSON().tvs.lg.uuid === 'first');
@@ -937,6 +965,32 @@ test('a short server buffer never replaces a longer rewindable native window', a
   await page.click('#edge');
   assert.equal(await page.evaluate(() => video.currentTime), 45);
   assert.doesNotMatch(await page.textContent('#position'), /épül|puffer eleje/);
+});
+
+test('the LG reserves three live segments, so a 52s playlist cannot replace a 48s native rewind', async t => {
+  const manifest = playlist(13).replace('#EXTM3U', '#EXTM3U\n#EXT-X-TARGETDURATION:4');
+  const { page } = await pairedLive(t, { buffers: { first: { ready: true, url: buffer } }, manifest });
+  await page.evaluate(() => { video.currentTime = 20; });
+  await page.keyboard.press('ArrowLeft');
+  await page.waitForFunction(() => video.currentTime === 0 || !video.firstElementChild);
+  assert.equal(await currentSource(page), adaptive);
+  assert.match(await page.textContent('#position'), /puffer eleje.*0:48 elérhető/);
+});
+
+test('another rewind cannot push playback ahead when the rolling TV range passes the frame', async t => {
+  const { page } = await pairedLive(t, { buffers: { first: { ready: true, url: buffer } }, manifest: playlist(2) });
+  await page.evaluate(() => {
+    video.seekable = { length: 1, start: () => 24, end: () => 72 };
+    video.currentTime = 22.137;
+  });
+  await page.keyboard.press('ArrowLeft');
+  await page.waitForFunction(() => document.getElementById('position').textContent.includes('puffer eleje'));
+  assert.equal(await page.evaluate(() => video.currentTime), 22.137);
+  await page.evaluate(() => {
+    video.currentTime = 30;
+    video.dispatchEvent(new Event('timeupdate'));
+  });
+  assert.doesNotMatch(await page.textContent('#position'), /puffer eleje/);
 });
 
 test('a different scheduled proxy channel takes the background slot while the native picture stays usable', async t => {

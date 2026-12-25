@@ -92,7 +92,8 @@ private sources. If configured, substitute `PROXY_PORT` for 19218.
    Wait for the guide IDs to load.
 3. Enable automatic channel sync for the **SWEET.TV** group, in provider
    order with fixed numbering from 1001 to 1999. Select this XMLTV source
-   and **Nuvio HLS HD** as the FFmpeg profile. See [profile details](iptv-live.md).
+   and [SWEET.TV HD timeshift](#capturing-the-first-picture-in-165)
+   as the FFmpeg profile.
 4. Refresh the M3U account and then the EPG source. The latter needs mapped
    channels before it imports programme data. Verify the `sweet-<id>` matches
    and actual audio and video in Dispatcharr. A playlist download alone
@@ -104,6 +105,35 @@ with 168 exact EPG matches. The 160 original channels were preserved.
 provider had a gap on MEGA HIT HD. FFprobe on the Dispatcharr TS endpoints
 identified 1920×1080 H.264 and stereo AAC for RTL HD and TV2 HD.
 
+## Capturing the first picture in 1.6.5
+
+Use the [SWEET.TV HD timeshift profile](../tools/dispatcharr-tv/proxy/timeshift-profile.json)
+in Dispatcharr for the SWEET.TV auto-sync group and for manual channels
+whose **first** stream is its proxy. The JSON contains the fields for a
+Dispatcharr stream profile. Keep the existing profile on channels with
+independent primary sources. The profile belongs to Dispatcharr. Updating
+the LG or restarting the proxy alone will leave the old setting in place.
+
+The LG opens a 15-segment window and starts playback about four segments
+behind the provider edge on the tested channels. The server opens its
+own playlist several seconds later, after the previous slot is free.
+The former `-live_start_index -2` could start well ahead of the first
+picture on the TV. With `-live_start_index -8` before `-i`, FFmpeg reads
+up to eight available segments at startup and then follows the live feed.
+For four-second segments this gives an extra 24 seconds of initial
+coverage. It also applies to a DVR stream opened on the same channel.
+The exact margin depends on segment length, provider retention and startup
+time. A prolonged outage or recording conflict can still leave a gap.
+
+On 2026-12-25 the group refresh updated 168 automatic rows. We applied
+the same profile to 61 manual rows using SWEET.TV first. All 328 channel IDs
+remained present. The other 99 channels retained their existing profiles.
+The [FFmpeg test](../tests/dispatcharr-tv/timeshift-profile.test.cjs)
+uses a synthetic sliding playlist. For an LG check, compare the first
+displayed video segment with the first segments of the server playlist.
+The worker's start time and playlist length alone cannot establish
+which part of the broadcast is present.
+
 ## Source order for the LG in 1.6.0
 
 Keep the auto-synced group for stable channel identifiers, streams and
@@ -112,8 +142,8 @@ login stays independent of the proxy. The LG never receives the proxy
 key. For a shared station attach its proxy stream to the existing manual
 Dispatcharr channel as well. Keep verified direct replacements first,
 then the proxy, then the original imported streams. Preserve the channel
-ID, UUID, number and EPG link. Use the HD profile for the combined HLS
-sources. This also supplies the server's fallback order for new timers.
+ID, UUID, number and EPG link. Choose the [profile](#capturing-the-first-picture-in-165)
+by the primary stream. This order also applies to new timers.
 Check the order after replacing or re-importing the M3U account.
 
 On 2026-12-24 the 71 shared stations had linked sources on their primary
