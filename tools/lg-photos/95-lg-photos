@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+umask 077
+cd /var/lib/webosbrew/lg-photos
+test -s source.json || exit 0
+mkdir -m 700 /tmp/lg-photos 2>/dev/null || test "$(stat -c %u:%a /tmp/lg-photos)" = 0:700
+export QT_QPA_PLATFORM=wayland-egl QT_WAYLAND_SHELL_INTEGRATION=webos
+export XDG_RUNTIME_DIR=/tmp/xdg APP_ID=hu.winben.photos
+ulimit -c 0
+(
+    flock -n 9 || exit 0
+    exec python -u watch.py >/tmp/lg-photos/watch.log 2>&1
+) 9>/tmp/lg-photos/lock </dev/null >/dev/null 2>&1 &
