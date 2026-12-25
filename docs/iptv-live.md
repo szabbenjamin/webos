@@ -1,5 +1,39 @@
 # Live TV startup on LG webOS
 
+## Programme details during rewind in 1.6.6
+
+The player overlay follows the programme at the playback position. Its
+title, description, start and end times, elapsed minutes and progress bar
+change together when a seek or normal playback crosses a programme
+boundary. **Elejéről** restarts that programme when SWEET.TV permits
+replay. **Élő adás** returns to the live guide position. The channel list,
+the guide tab and **Felvétel** still refer to the broadcast schedule.
+Starting a recording captures the live channel from now on.
+
+The player treats playback within eight seconds of the seekable end as
+live. On rewind it estimates broadcast time from the distance to that end,
+then tracks the video clock. HLS updates the end in steps, so a paused
+frame keeps its programme and elapsed time as the buffer grows. Switching
+from the TV to Dispatcharr starts a new media timeline. The player
+recalculates the offset after the seek settles. Broadcast delays and
+inaccurate guide times can shift the apparent boundary.
+
+The short SWEET.TV catalogue contains only one preceding programme.
+If the viewed time falls outside the available entries, the player
+requests the selected station's schedule, including shows without replay.
+It can also query the preceding two hours of Dispatcharr guide data.
+The result is cached for the current channel. A late reply is checked
+against the current viewing position. If the guide has a gap the player
+hides the programme details and retries at most once per minute.
+
+On the LG 55SK9500PLA on 2026-12-25 the RTL overlay showed 96 of 120
+minutes before rewind, 95 minutes at 1:07 behind live, and 97 minutes
+after returning to live across the next minute boundary. Playback stayed
+at 1920×1080. This device check was within one programme. The
+[browser tests](../tests/dispatcharr-tv/sweet.test.cjs) simulate crossing
+between shows in both directions, a pause across a schedule change, an
+older show without replay, and a delayed guide response after going live.
+
 ## Rewind from the first picture in 1.6.5
 
 The [Dispatcharr profile](iptv-proxy.md#capturing-the-first-picture-in-165)
@@ -272,7 +306,7 @@ remain available. See [DVR and rights](iptv-recordings.md).
 ## SWEET.TV replay
 
 On a channel with replay, press **↓** on the video and choose **Elejéről** to
-restart the current programme. From the list, move right to **Műsor
+restart the programme shown in the player. From the list, move right to **Műsor
 indítása az elejéről** or **Visszanézés**. The latter shows available
 programmes newest first. **OK** opens one, **Élő adás** returns to the
 live channel and **Vissza** leaves the list of past programmes.

@@ -231,9 +231,13 @@ function createSweetTV(localStorage, transport) {
     return next.request;
   }
 
+  function schedule(id) {
+    return getChannels(id).then(function (data) { return data.entries; });
+  }
+
   function history(id) {
-    return getChannels(id).then(function (data) {
-      return data.entries.filter(function (entry) {
+    return schedule(id).then(function (entries) {
+      return entries.filter(function (entry) {
         return entry.replay && Date.parse(entry.start_time) <= Date.now();
       }).sort(function (a, b) { return Date.parse(b.start_time) - Date.parse(a.start_time); });
     });
@@ -289,7 +293,7 @@ function createSweetTV(localStorage, transport) {
   }
 
   return { connected: function () { return !!account; }, connect: connect, cancel: cancel,
-    disconnect: disconnect, catalogue: catalogue, history: history, open: open };
+    disconnect: disconnect, catalogue: catalogue, schedule: schedule, history: history, open: open };
 }
 
 // The native webOS 4 player can stay on the first (480p) rendition even

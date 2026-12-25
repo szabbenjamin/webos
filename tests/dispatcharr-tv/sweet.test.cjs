@@ -85,7 +85,7 @@ async function app(t, options = {}) {
           if (options.expired && req.headers().authorization === 'Bearer first') return json({ status: 'NoAuth' });
           return json({ status: 'OK', list: [
             { id: 8, name: 'RTL', available: true, catchup: !options.liveOnly, catchup_duration: 7,
-              fast_forward_disabled: !!options.noForward, epg: [
+              fast_forward_disabled: !!options.noForward, epg: options.epg || [
               { id: 47, time_start: now - 8 * 86400, time_stop: now - 8000, text: 'Expired', available: true },
               { id: 48, time_start: now - 8000, time_stop: now - 4000, text: 'Restricted', available: false },
               { id: 49, time_start: now - 4000, time_stop: now - 600, text: 'Earlier', available: true },
@@ -819,11 +819,126 @@ test('paired catch-up channels accumulate rewinds across the native window and a
   assert.ok(Math.abs(time - (300 - 8 - 90 - waited)) < 0.1, String(time));
   assert.equal(paused, false);
   assert.match(await page.textContent('#position'), /Puffer.*az élő adástól.*3:20 elérhető/);
+  assert.equal(await page.textContent('#programme-title'), 'Now');
+  assert.equal(await page.textContent('#programme-elapsed'), 'Eltelt 9 / 11 perc');
   await page.keyboard.press('ArrowLeft');
   assert.equal(await page.evaluate(() => video.currentTime), time - 30);
   assert.equal(calls.some(c => c.data.epg_id), false);
   assert.equal(await page.locator('video source').count(), 0);
   assert.equal(await page.isVisible('#restart'), true);
+});
+
+function playerGuide() {
+  const now = Math.floor(Date.now() / 1000);
+  return [
+    { id: 45, time_start: now - 1215, time_stop: now - 405, text: 'Older', available: false },
+    { id: 49, time_start: now - 405, time_stop: now - 15, text: 'Earlier', description: 'Earlier story', available: true },
+    { id: 51, time_start: now - 15, time_stop: now + 600, text: 'Live', description: 'Live story', available: true }
+  ];
+}
+
+test('the buffered programme follows the frame through pause and playback, while REC targets live', async t => {
+  const { page } = await pairedLive(t, { epg: playerGuide(), buffers: { first: { ready: true, url: buffer } } });
+  const start = await page.textContent('#programme-start');
+  await page.keyboard.press('ArrowLeft');
+  await page.waitForFunction(url => video.src === url, buffer);
+  await page.evaluate(() => bufferReady(100, 300));
+  assert.equal(await page.textContent('#programme-title'), 'Earlier');
+  assert.equal(await page.textContent('#programme-description'), 'Earlier story');
+  assert.equal(await page.textContent('#programme-end'), start);
+  assert.equal(await page.textContent('#programme-elapsed'), 'Eltelt 6 / 7 perc');
+  const progress = () => page.evaluate(() => document.getElementById('programme-timeline').value);
+  const before = await progress();
+  assert.ok(before > 93 && before < 96);
+  await page.keyboard.press('Enter');
+  await page.clock.fastForward(70000);
+  await page.evaluate(() => { video.seekable.end = () => 372; });
+  await page.clock.runFor(1200);
+  assert.equal(await page.textContent('#programme-title'), 'Earlier');
+  await page.click('#record');
+  assert.equal(await page.textContent('#schedule-title'), 'Live');
+  await page.click('#cancel');
+  assert.equal(await progress(), before);
+  await page.focus('video');
+  await page.keyboard.press('Enter');
+  await page.evaluate(() => {
+    video.currentTime += 30;
+    video.seekable.end = () => 402;
+    video.dispatchEvent(new Event('timeupdate'));
+  });
+  assert.equal(await page.textContent('#programme-title'), 'Live');
+  assert.equal(await page.textContent('#programme-description'), 'Live story');
+  await page.keyboard.press('ArrowLeft');
+  assert.equal(await page.textContent('#programme-title'), 'Earlier');
+  await page.keyboard.press('ArrowRight');
+  assert.equal(await page.textContent('#programme-title'), 'Live');
+});
+
+test('native rewind updates the programme and Restart opens the viewed show', async t => {
+  const { page, calls } = await pairedLive(t, { epg: playerGuide(), refused: { first: 'busy' } });
+  await page.keyboard.press('ArrowLeft');
+  await page.waitForFunction(() => video.currentTime < 11);
+  assert.equal(await page.textContent('#programme-title'), 'Earlier');
+  await page.click('#restart');
+  await page.waitForSelector('video source', { state: 'attached' });
+  assert.equal(calls.filter(c => c.data.epg_id).at(-1).data.epg_id, 49);
+});
+
+test('a deeper rewind loads older schedule data once, including shows without replay', async t => {
+  const epg = playerGuide();
+  const { page } = await pairedLive(t, { epg: epg.slice(1), buffers: { first: { ready: true, url: buffer } } });
+  let requests = 0;
+  await page.route('**/TvService/GetChannels.json', route => {
+    assert.deepEqual(route.request().postDataJSON().channels, [8]);
+    requests++;
+    return route.fulfill({ json: { status: 'OK', list: [{ id: 8, name: 'RTL', epg }] } });
+  });
+  await page.keyboard.press('ArrowLeft');
+  await page.waitForFunction(url => video.src === url, buffer);
+  await page.evaluate(() => {
+    bufferReady(10, 810);
+    video.currentTime = 310;
+    video.dispatchEvent(new Event('seeked'));
+  });
+  await page.waitForFunction(() => document.getElementById('programme-title').textContent === 'Older');
+  assert.equal(await page.isVisible('#restart'), false);
+  await page.keyboard.press('ArrowLeft');
+  assert.equal(await page.textContent('#programme-title'), 'Older');
+  assert.equal(requests, 1);
+  await page.click('#edge');
+  assert.equal(await page.textContent('#programme-title'), 'Live');
+  assert.equal(await page.isVisible('#restart'), true);
+});
+
+test('a late older Dispatcharr guide cannot replace live and remains available on the next seek', async t => {
+  const now = Date.now();
+  const entry = (title, start, end) => ({ tvg_id: 'sweet-8', id: title, title,
+    start_time: new Date(now + start).toISOString(), end_time: new Date(now + end).toISOString() });
+  const { page } = await app(t, { rows: mergedRows, last: '8', guide: [entry('On air', -15000, 600000)],
+    buffers: { first: { ready: true, url: buffer } } });
+  await page.waitForFunction(url => video.src === url, buffer);
+  await page.waitForFunction(() => document.getElementById('programme-title').textContent === 'On air');
+  await page.evaluate(() => {
+    Object.defineProperties(video, {
+      seekable: { value: { length: 1, start: () => 0, end: () => 400 } },
+      currentTime: { value: 397, writable: true }, paused: { value: false }, readyState: { value: 4 }
+    });
+    video.dispatchEvent(new Event('playing'));
+  });
+  const pending = Promise.withResolvers();
+  await page.route('**/api/epg/grid/**', route => pending.resolve(route));
+  await page.keyboard.press('ArrowLeft');
+  const route = await pending.promise;
+  assert.ok(Date.parse(new URL(route.request().url()).searchParams.get('start')) < now - 3600000);
+  assert.equal(await page.isVisible('#programme'), false);
+  await page.click('#edge');
+  await route.fulfill({ json: { data: [entry('Previous', -600000, -15000)] } });
+  await page.clock.runFor(1200);
+  assert.equal(await page.textContent('#programme-title'), 'On air');
+  await page.focus('video');
+  await page.keyboard.press('ArrowLeft');
+  await page.waitForFunction(() => document.getElementById('programme-title').textContent === 'Previous');
+  assert.equal(await page.isVisible('#restart'), false);
 });
 
 test('three remote presses, a long pause and a rewind to the oldest LG frame stay on one buffer', async t => {
@@ -891,8 +1006,10 @@ test('pause on a replay-restricted channel holds the frame, resumes in Dispatcha
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => document.getElementById('position').textContent.startsWith('Puffer · Szünet'));
   assert.equal(leases[0], 'proxy');
+  const before = await page.evaluate(() => document.getElementById('programme-timeline').value);
   await page.clock.fastForward(65000);
-  await page.waitForFunction(() => document.getElementById('programme-title').textContent === 'Next');
+  assert.equal(await page.textContent('#programme-title'), 'Now');
+  assert.equal(await page.evaluate(() => document.getElementById('programme-timeline').value), before);
   assert.equal(await currentSource(page), adaptive);
   assert.deepEqual(await page.evaluate(() => [video.currentTime, video.paused]), [40, true]);
   await page.keyboard.press('Enter');
@@ -900,11 +1017,13 @@ test('pause on a replay-restricted channel holds the frame, resumes in Dispatcha
   const [time, paused] = await page.evaluate(() => bufferReady(10, 160));
   assert.ok(Math.abs(time - 87) < 2, String(time));
   assert.equal(paused, false);
+  assert.equal(await page.textContent('#programme-title'), 'Now');
   await page.keyboard.press('Enter');
   await page.keyboard.press('ArrowLeft');
   assert.deepEqual(await page.evaluate(() => [video.currentTime, video.paused]), [time - 30, true]);
   await page.click('#edge');
   assert.deepEqual(await page.evaluate(() => [video.currentTime, video.paused]), [157, false]);
+  assert.equal(await page.textContent('#programme-title'), 'Next');
   assert.equal(calls.some(c => c.data.epg_id), false);
   const release = page.waitForRequest(r => r.method() === 'PUT' && r.postDataJSON().tvs.lg.uuid === null);
   await page.click('#restart');

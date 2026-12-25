@@ -397,19 +397,31 @@
     return guide.entries;
   }
 
-  function liveProgrammeGrid(channel) {
-    if (!channel.sweet) return serverGuide();
-    return SweetTV.catalogue().then(function (data) {
-      return data.entries;
-    }).catch(function (error) {
+  function liveProgrammeGrid(channel, past) {
+    function dispatchGuide() {
+      if (!past) return serverGuide();
+      var now = Date.now();
+      return programmeGrid(new Date(Math.min(past, now - 2 * 3600000)), new Date(now));
+    }
+    if (!channel.sweet) return dispatchGuide();
+    function fallback(error) {
       var id = serverEpgId(channel);
       if (!id) throw error;
-      return serverGuide().then(function (entries) {
+      return dispatchGuide().then(function (entries) {
         return entries.filter(function (entry) { return entry.tvg_id === id; }).map(function (entry) {
           return Object.assign({}, entry, { tvg_id: channelEpgId(channel), replay: false });
         });
       });
-    });
+    }
+    if (past) {
+      // The short catalogue only includes one previous show. The schedule
+      // also covers programmes that are not available for archive replay.
+      return SweetTV.schedule(channel.sweet).then(function (entries) {
+        if (serverEpgId(channel) && !currentProgramme(entries, channelEpgId(channel), past)) return fallback();
+        return entries;
+      }, fallback);
+    }
+    return SweetTV.catalogue().then(function (data) { return data.entries; }, fallback);
   }
 
   function currentProgramme(entries, epgId, now) {
@@ -1031,6 +1043,7 @@
   function loadMedia(session, url) {
     if (playSession !== session || session.url === url) return;
     session.url = url;
+    session.programmeOrigin = null;
     $('resolution').textContent = '';
     $('pause').disabled = true;
     var pendingSeek = session.bufferSeek;
@@ -1281,21 +1294,47 @@
     poll();
   }
 
-  function updateProgrammeProgress() {
-    var programme = playSession && playSession.programme;
-    if (!programme || $('programme').hidden) return;
-    var total = programme.end - programme.start;
-    var elapsed = Math.min(total, Math.max(0, Date.now() - programme.start));
-    $('programme-timeline').value = 100 * elapsed / total;
-    $('programme-elapsed').textContent = 'Eltelt ' + Math.floor(elapsed / 60000) + ' / ' + Math.ceil(total / 60000) + ' perc';
+  function programmeTime(session) {
+    var now = Date.now();
+    if (!session.started || !video.seekable.length) return now;
+    var edge = video.seekable.end(video.seekable.length - 1);
+    var live = edge - video.currentTime <= 8;
+    if (live && !video.paused) {
+      session.programmeOrigin = null;
+      return now;
+    }
+    // HLS advances the edge in whole segments. Anchor once per media
+    // timeline and follow the frame, even when paused across a boundary.
+    if (session.programmeOrigin == null) {
+      session.programmeOrigin = now - (live ? video.currentTime : edge) * 1000;
+    }
+    return session.programmeOrigin + video.currentTime * 1000;
   }
 
-  function refreshProgramme(session, epgId) {
-    var now = new Date();
-    var grid = session.liveChannel.sweet ? liveProgrammeGrid(session.liveChannel) : programmeGrid(now, new Date(now.getTime() + 60000));
-    grid.then(function (entries) {
+  function earlierProgramme(session, at) {
+    var found = currentProgramme(session.pastEntries || [], session.epgId, at);
+    if (found || Date.now() < session.retryGuideAt) return found;
+    session.retryGuideAt = Date.now() + 60000;
+    liveProgrammeGrid(session.liveChannel, at).then(function (entries) {
       if (playSession !== session) return;
-      var programme = currentProgramme(entries, epgId, Date.now());
+      var now = Date.now();
+      var from = Math.min(at, now - 2 * 3600000);
+      session.pastEntries = entries.filter(function (entry) {
+        return entry.tvg_id === session.epgId && Date.parse(entry.end_time) > from && Date.parse(entry.start_time) <= now;
+      });
+      // A seek or Live may have changed the requested time during the fetch.
+      updateProgramme();
+    }).catch(function () {});
+  }
+
+  function updateProgramme() {
+    var session = playSession;
+    if (!session || !session.epgId || (session.bufferSeek && !session.bufferSeek.hold)) return;
+    var at = programmeTime(session);
+    if (!session.entries) return;
+    var programme = currentProgramme(session.entries, session.epgId, at);
+    if (!programme && at < Date.now() - 8000) programme = earlierProgramme(session, at);
+    if ((programme && programme.entry) !== (session.programme && session.programme.entry)) {
       var previous = session.programme;
       session.programme = programme;
       $('restart').hidden = !(session.liveChannel.sweet && programme && programme.entry.replay);
@@ -1311,20 +1350,31 @@
         }
         $('programme-start').textContent = clock(programme.start);
         $('programme-end').textContent = clock(programme.end);
-        updateProgrammeProgress();
       }
       markPlayerRecordings();
+    }
+    if (!programme || $('programme').hidden) return;
+    var total = programme.end - programme.start;
+    var elapsed = at - programme.start;
+    $('programme-timeline').value = 100 * elapsed / total;
+    $('programme-elapsed').textContent = 'Eltelt ' + Math.floor(elapsed / 60000) + ' / ' + Math.ceil(total / 60000) + ' perc';
+  }
+
+  function refreshProgramme(session) {
+    var now = new Date();
+    var grid = session.liveChannel.sweet ? liveProgrammeGrid(session.liveChannel) : programmeGrid(now, new Date(now.getTime() + 60000));
+    grid.then(function (entries) {
+      if (playSession !== session) return;
+      session.entries = entries.filter(function (entry) { return entry.tvg_id === session.epgId; });
     }).catch(function () {
-      if (playSession === session && session.programme && Date.now() >= session.programme.end) {
-        session.programme = null;
-        $('restart').hidden = true;
-        $('programme').hidden = true;
-        markPlayerRecordings();
-      }
+      // Keep using valid cached entries during a temporary guide outage.
+      if (!session.entries) session.entries = [];
     }).then(function () {
       if (playSession !== session) return;
-      var delay = session.programme ? Math.max(1000, session.programme.end - Date.now()) : 60000;
-      session.programmeRefresh = setTimeout(function () { refreshProgramme(session, epgId); }, Math.min(delay, 60000));
+      updateProgramme();
+      var live = currentProgramme(session.entries, session.epgId, Date.now());
+      var delay = live ? Math.max(1000, live.end - Date.now()) : 60000;
+      session.programmeRefresh = setTimeout(function () { refreshProgramme(session); }, Math.min(delay, 60000));
     });
   }
 
@@ -1509,11 +1559,11 @@
       }
       leaseBuffer(session);
     }
-    var epgId = channelEpgId(channel);
     if (!replay) {
-      if (epgId) refreshProgramme(session, epgId);
+      session.epgId = channelEpgId(channel);
+      if (session.epgId) refreshProgramme(session);
       session.programmeClock = setInterval(function () {
-        updateProgrammeProgress();
+        updateProgramme();
         // On webOS the seekable window grows without progress events during pause.
         if (playSession === session && video.paused && !$('transport').hidden) updatePosition();
       }, 1000);
@@ -1682,7 +1732,7 @@
       overlayTimer = setTimeout(function () { $('transport').hidden = true; }, 9000);
     }
     updatePosition();
-    updateProgrammeProgress();
+    updateProgramme();
   }
 
   function directLag() {
@@ -1711,6 +1761,7 @@
   function seek(delta, live) {
     var session = playSession;
     if (!session) return;
+    if (live) session.programmeOrigin = null;
     if (session.replay && live) return playLive(session.liveChannel, session.minimized);
     if (session.replay && delta > 0 && session.liveChannel.noForward) return showTransport();
     if (live && session.sweet && session.direct) {
@@ -1814,7 +1865,10 @@
   }
 
   ['loadedmetadata', 'loadeddata', 'canplay', 'timeupdate', 'progress', 'seeked', 'resize'].forEach(function (event) {
-    video.addEventListener(event, updatePosition);
+    video.addEventListener(event, function () {
+      updatePosition();
+      updateProgramme();
+    });
   });
   ['playing', 'pause'].forEach(function (event) {
     video.addEventListener(event, function () {
@@ -1871,9 +1925,9 @@
   };
   $('record').onclick = function () {
     if (!playSession || !playSession.uuid || $('record').hidden) return;
-    var programme = playSession.programme;
-    var now = Date.now();
-    openSchedule(playSession.liveChannel, programme && programme.start <= now && now < programme.end ? programme.entry : null, playSession);
+    // REC starts now even when the viewer is watching an earlier show.
+    var live = currentProgramme(playSession.entries || [], playSession.epgId, Date.now());
+    openSchedule(playSession.liveChannel, live && live.entry, playSession);
   };
   $('leave').onclick = backFromPlayer;
   $('live-tab').onclick = function () { selectTab('live', true); };
