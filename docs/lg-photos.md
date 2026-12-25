@@ -14,11 +14,25 @@ TV tuner are excluded because these signals cannot establish their playback
 state reliably. Apps that play without reporting a player to ACB may look idle.
 
 The TV requests the top folder with a depth-one PROPFIND over HTTPS. JPEG
-and PNG files up to 16 MiB are shuffled. The display checks for a new photo
-every 17 seconds, fitting it without cropping. Slow downloads can repeat a
-frame. The worker replaces one private file in RAM atomically and the watcher
-clears it at stop. After 75 seconds without a download the watcher stops the
-show and waits another idle period. No video, nested folders or redirects.
+and PNG files up to 16 MiB are shuffled. No video, nested folders or redirects.
+
+## Motion and transitions
+
+The display fills the 1920 × 1080 screen, cropping the edges without
+stretching. Portrait photos lose more of the top and bottom. Each photo
+pans in a random direction. A new transition starts every 17 seconds when
+the next photo is ready. The incoming image fades in over the previous
+one for two seconds while both continue moving. During a slow download
+the current photo gently reverses direction.
+
+The feed writes a different file for each image in the private RAM directory
+`/tmp/lg-photos`. It publishes the number in `current` after the download
+finishes. Qt preloads that file and writes its number to `current.ack` once
+the transition completes. A negative number indicates a decode failure and
+the feed skips that image. To diagnose a stuck photo, compare the two numbers
+over several transitions. The feed should be at most one image ahead of Qt
+during normal playback. The watcher stops the show after 75 seconds without
+a new download and clears the images and markers on exit.
 
 ## Installation and maintenance
 
@@ -34,3 +48,12 @@ Check `/tmp/lg-photos/watch.log` and `/tmp/lg-photos/pid` on the TV.
 To disable, remove execute permission on the hook, check the PID belongs to
 this watch.py in the installation directory and send it SIGTERM.
 Run `python3 -B tests/lg-photos/test_photos.py` from the repository root.
+
+For a hidden rendering test, run the following from the repository root
+with `TV` set to the TV address after installing the files. The test uses
+temporary generated images and checks the pan, coverage, crossfade,
+decode failure and reuse of the first layer without accessing WebDAV.
+
+```sh
+ssh "root@$TV" 'cd /var/lib/webosbrew/lg-photos && python -B -' <tests/lg-photos/renderer.py
+```

@@ -40,6 +40,30 @@ def children(base, xml):
     return sorted(result)
 
 
+def publish(destination, sequence, data):
+    # Publish the number only after the corresponding image is complete.
+    path = destination + '-' + str(sequence)
+    with open(path, 'wb') as output:
+        output.write(data)
+    with open(destination + '.part', 'w') as marker:
+        marker.write(str(sequence))
+    os.rename(destination + '.part', destination)
+
+
+def wait_for_display(destination, sequence):
+    # The renderer acknowledges a completed dissolve or a decode failure.
+    # watch.py stops both processes if the handoff stalls for 75 seconds.
+    while True:
+        try:
+            with open(destination + '.ack') as marker:
+                value = marker.read(32)
+        except IOError:
+            value = ''
+        if value in (str(sequence), '-' + str(sequence)):
+            return value == str(sequence)
+        time.sleep(.25)
+
+
 def feed(config, destination, once=False):
     base = config['url'].rstrip('/') + '/'
     root = urlsplit(base)
@@ -68,22 +92,35 @@ def feed(config, destination, once=False):
     print('Photos available:', len(images))
     if not images:
         return
+    sequence = 0
+    displayed = None
+    last_url = None
     while True:
         random.shuffle(images)
+        if len(images) > 1 and images[0] == last_url:
+            images[0], images[-1] = images[-1], images[0]
         for url in images:
             try:
                 data = fetch(url)
                 if not data.startswith((b'\xff\xd8\xff', b'\x89PNG\r\n\x1a\n')):
                     raise ValueError('not an image')
-                with open(destination + '.part', 'wb') as output:
-                    output.write(data)
-                os.rename(destination + '.part', destination)
-                if once:
-                    return
-                time.sleep(15)
             except Exception as error:
                 print('Photo skipped:', type(error).__name__)
                 time.sleep(3)
+                continue
+            sequence += 1
+            publish(destination, sequence, data)
+            del data
+            if once:
+                return
+            if wait_for_display(destination, sequence):
+                if displayed is not None:
+                    os.unlink(destination + '-' + str(displayed))
+                displayed, last_url = sequence, url
+            else:
+                os.unlink(destination + '-' + str(sequence))
+                print('Photo skipped: decode error')
+                time.sleep(1)
 
 
 if __name__ == '__main__':

@@ -1,10 +1,14 @@
+import io
 import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 import sys
 import unittest
 
 sys.path.insert(0, os.path.abspath('tools/lg-photos'))
-from photos import children, NoRedirect
-from watch import idle_app, IdleTimer, notification
+from photos import children, feed, NoRedirect, wait_for_display
+from watch import clear, idle_app, IdleTimer, notification
 
 
 class PhotoTest(unittest.TestCase):
@@ -62,6 +66,63 @@ class PhotoTest(unittest.TestCase):
             notification(message, False)
         with self.assertRaises(RuntimeError):
             notification(b'{"returnValue":false}', True)
+
+    def test_handoff_only_accepts_current_number(self):
+        with TemporaryDirectory() as folder:
+            marker = Path(folder, 'current.ack')
+            marker.write_text('1')
+            with patch('photos.time.sleep', side_effect=lambda _: marker.write_text('2')) as sleep:
+                self.assertTrue(wait_for_display(str(Path(folder, 'current')), 2))
+                sleep.assert_called_once()
+            marker.write_text('-3')
+            self.assertFalse(wait_for_display(str(Path(folder, 'current')), 3))
+
+    def test_unique_files_preload_and_recovery(self):
+        class EndOfShow(Exception):
+            pass
+
+        config = dict(url='https://test.invalid/', username='test', password='test')
+        listing = b'<multistatus xmlns="DAV:">' + b''.join(
+            b'<response><href>%s.jpg</href></response>' % name
+            for name in (b'a', b'b', b'c')) + b'</multistatus>'
+
+        def fetch(request, timeout):
+            if request.get_method() == 'PROPFIND':
+                return io.BytesIO(listing)
+            return io.BytesIO(b'\xff\xd8\xff' + request.full_url[-5:].encode())
+
+        with TemporaryDirectory() as folder:
+            marker = Path(folder, 'current')
+            frames = []
+
+            def display(destination, sequence):
+                self.assertEqual(marker.read_text(), str(sequence))
+                frame = Path(destination + '-' + str(sequence))
+                frames.append(frame.read_bytes()[3:])
+                if sequence == 2:
+                    return False  # Decode failed. The first photo must survive.
+                if sequence == 3:
+                    self.assertTrue(Path(folder, 'current-1').exists())
+                    self.assertFalse(Path(folder, 'current-2').exists())
+                if sequence == 4:
+                    self.assertFalse(Path(folder, 'current-1').exists())
+                    self.assertTrue(Path(folder, 'current-3').exists())
+                    raise EndOfShow()
+                return True
+
+            with patch('photos.build_opener') as opener, patch('photos.time.sleep'), \
+                    patch('photos.random.shuffle', side_effect=lambda items: items.reverse()), \
+                    patch('photos.wait_for_display', side_effect=display):
+                opener.return_value.open.side_effect = fetch
+                with self.assertRaises(EndOfShow):
+                    feed(config, str(marker))
+            self.assertEqual(frames[:3], [b'c.jpg', b'b.jpg', b'a.jpg'])
+            self.assertNotEqual(frames[2], frames[3])
+            Path(folder, 'current.ack').touch()
+            Path(folder, 'current.part').touch()
+            Path(folder, 'watch.log').touch()
+            clear(str(marker))
+            self.assertEqual(os.listdir(folder), ['watch.log'])
 
     def test_dav_scope(self):
         base = 'https://test.invalid/My%20photos/'

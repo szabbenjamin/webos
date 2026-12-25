@@ -70,8 +70,9 @@ def stop(child):
         child.wait()
 
 
-def clear():
-    for path in (CURRENT, CURRENT + '.part'):
+def clear(destination=CURRENT):
+    files = [destination, destination + '.part', destination + '.ack']
+    for path in files + glob.glob(destination + '-[0-9]*'):
         if os.path.exists(path):
             os.unlink(path)
 
