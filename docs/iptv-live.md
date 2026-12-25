@@ -1,5 +1,46 @@
 # Live TV startup on LG webOS
 
+## Fast SWEET.TV channel changes in 1.6.4
+
+The TV and the [Dispatcharr proxy](iptv-proxy.md#session-renewal) have
+separate logins. Pair the TV under **SWEET.TV-fiók** for fast direct
+playback. The server can still supply the full guide without that pairing.
+Seeing the channels in the guide does not establish that the TV is signed
+in. On server-only startup the player suggests pairing for faster changes.
+
+While the app is running, the TV now checks the saved renewal deadline
+once a minute, including while browsing and watching other sources. It
+shares any in-flight renewal with live requests. It opens no stream for
+this check. A suspended or powered-off TV cannot rely on this timer.
+If the provider rejects the login, pair the TV again.
+
+When switching between two channels that use the same single-slot proxy,
+the TV releases the old server buffer first. It gives Dispatcharr 6.5
+seconds after the release request finishes before requesting a different
+proxy buffer. Direct live playback starts independently. A second channel
+change cancels the queued buffer. A cold start, a return to the same UUID
+or a channel with an independent primary stream needs no extra wait.
+An unpaired TV has to wait for the server playlist to start playback.
+See [server timing](iptv-proxy.md#switching-between-live-channels).
+
+### LG 55SK9500PLA measurements on 2026-12-25
+
+Each row starts at the channel change. Live time ends at the first
+`playing` event. Buffer time ends at the first observed server playlist
+with eight seconds of video. Dispatcharr picked the preferred SWEET.TV
+stream on the first attempt in all four cases.
+
+| Switch | Live picture | Buffer ready | Dispatcharr stream |
+| --- | ---: | ---: | ---: |
+| RTL → TV2 | 1.162 s | 16.07 s | 175 |
+| TV2 → RTL | 1.205 s | 14.96 s | 174 |
+| RTL → TV2 | 1.068 s | 13.80 s | 175 |
+| TV2 → RTL | 1.141 s | 14.61 s | 174 |
+
+With **P+** followed by **P−** after 2.2 seconds, TV2 started in 1.098 s
+and RTL in 1.100 s. Only RTL requested a new buffer. All six starts
+reported 1920×1080 with the Hungarian (`hu`) audio track enabled.
+
 ## Dispatcharr rewind for SWEET.TV in 1.6.3
 
 The paired TV starts live HLS directly at the selected quality. From the

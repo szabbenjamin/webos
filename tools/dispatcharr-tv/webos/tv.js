@@ -31,6 +31,7 @@
   var accessUntil = 0;
   var loginPending;
   var leaseWrite = Promise.resolve();
+  var releasedProxy;
   var recordingList = [];
   var recordingsByChannel = Object.create(null);
   var recordingsPending;
@@ -951,7 +952,7 @@
     playSession = null;
     if (!ended) return;
     stopBufferWatch(ended);
-    clearInterval(ended.heartbeat);
+    releaseBuffer(ended);
     clearInterval(ended.qualityTimer);
     clearTimeout(ended.startTimer);
     clearTimeout(ended.directTimer);
@@ -965,7 +966,6 @@
     video.removeAttribute('src');
     video.load();
     $('resolution').textContent = '';
-    if (ended.heartbeat) writeLease(null).catch(function () {});
     document.body.classList.remove('mini-player');
     $('player').hidden = true;
     $('library').hidden = false;
@@ -1227,7 +1227,7 @@
       session.bufferTimeout = null;
     }
     function poll() {
-      if (waiting || !active()) return;
+      if (waiting || !active() || session.pendingLease) return;
       waiting = true;
       api('GET', bufferKey).then(function (state) {
         if (!active()) return;
@@ -1383,9 +1383,61 @@
     return sources;
   }
 
+  function usesProxy(channel, server) {
+    return channel.proxy && server && (server.uuid === channel.proxy.uuid ||
+      (channel.proxy.streams || []).indexOf((server.streams || [])[0]) >= 0);
+  }
+
+  function proxyBuffer(session) {
+    var channel = session.liveChannel;
+    return channel.proxy && (session.uuid === channel.proxy.uuid || usesProxy(channel, session.server));
+  }
+
+  function releaseBuffer(session) {
+    if (session.pendingLease) {
+      clearTimeout(session.pendingLease.timer);
+      session.pendingLease = null;
+    }
+    if (!session.heartbeat) return;
+    clearInterval(session.heartbeat);
+    session.heartbeat = null;
+    var released = writeLease(null).catch(function () {});
+    if (proxyBuffer(session)) {
+      // The PUT only clears the request. The worker polls every 300 ms,
+      // allows FFmpeg 2 s to exit and the TS proxy may not notice until
+      // the next 4 s segment. Avoid sending the new UUID into failover.
+      releasedProxy = { uuid: session.uuid, readyAt: released.then(function () { return Date.now() + 6500; }) };
+    }
+  }
+
   function leaseBuffer(session) {
+    if (session.pendingLease || session.heartbeat) return;
+    if (!releasedProxy || releasedProxy.uuid === session.uuid || !proxyBuffer(session)) {
+      return startLease(session);
+    }
+    // Direct playback continues independently. Retuning during this
+    // interval must not start a stale buffer or reset the release time.
+    var pending = {};
+    session.pendingLease = pending;
+    releasedProxy.readyAt.then(function (at) {
+      if (session.pendingLease !== pending) return;
+      function start() {
+        if (playSession !== session || session.pendingLease !== pending) return;
+        session.pendingLease = null;
+        startLease(session);
+      }
+      var remaining = at - Date.now();
+      if (remaining > 0) pending.timer = setTimeout(start, remaining);
+      else start();
+    });
+  }
+
+  function startLease(session) {
+    if (proxyBuffer(session)) releasedProxy = null;
     writeLease(session.uuid).then(function () {
-      if (playSession === session && !session.direct && !session.sweet) watchBuffer(session);
+      if (playSession !== session || !session.heartbeat) return;
+      if (session.direct && session.bufferSeek) watchBuffer(session);
+      else if (!session.direct && !session.sweet) watchBuffer(session);
     }, function (error) {
       if (!session.direct && !session.sweet && !session.url) playerError(session, error.message);
     });
@@ -1403,18 +1455,13 @@
       return recordingsByChannel[id].some(function (rec) {
         if (rec.end <= now || rec.start > now + 15000) return false;
         var target = station.servers.find(function (row) { return row.id === rec.recording.channel; });
-        return target && target.uuid !== session.uuid &&
-          (station.proxy.streams || []).indexOf((target.streams || [])[0]) >= 0;
+        return usesProxy(station, target) && target.uuid !== session.uuid;
       });
     });
     if (reserved) {
-      if (session.heartbeat) {
-        clearInterval(session.heartbeat);
-        session.heartbeat = null;
-        writeLease(null).catch(function () {});
-      }
+      releaseBuffer(session);
       if (session.bufferSeek) keepNative(session, 'Felvétel miatt csak a tévé puffere érhető el.');
-    } else if (!session.heartbeat) {
+    } else if (!session.heartbeat && !session.pendingLease) {
       session.bufferError = '';
       leaseBuffer(session);
     }
@@ -1448,6 +1495,9 @@
     else {
       if (!source.bufferOnly) session.directUrl = source.server.directUrl;
       if (session.directUrl) startDirect(session);
+      else if (proxyBuffer(session) && !SweetTV.connected()) {
+        $('position').textContent = 'Szerveres indítás… A gyorsabb váltáshoz jelentkezz be a SWEET.TV-fiók menüben.';
+      }
       leaseBuffer(session);
     }
     var epgId = channelEpgId(channel);

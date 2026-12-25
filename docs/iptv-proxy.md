@@ -155,6 +155,25 @@ check the stream ID and byte count in Dispatcharr and the worker's
 `ready` flag. The server may already have switched to another upstream
 before the TV's 40-second wait expires.
 
+### Switching between live channels
+
+On 2026-12-25 the proxy was paired and the LG was signed out. The
+Dispatcharr profile still showed one connection out of one in use
+when the next buffer requested its stream. At 10:11:55 TV2 started
+on stream 2 and reached 175 about 17 seconds later. At 10:12:35 RTL
+started on stream 1, tried 142 and reached 174 about 34 seconds later.
+The LG had already released its request when RTL became active. Both
+channels had the correct priority order.
+
+The worker checks for new requests every 300 ms and allows up to two
+seconds for FFmpeg to exit. The TS client can linger until further data
+arrives. The [1.6.4 client](iptv-live.md#fast-sweettv-channel-changes-in-164)
+allows for these intervals and a four-second segment. This is a timing
+margin. The standard TV account cannot inspect the TS connection count.
+The stream limit, other viewers, recordings and backup sources are
+unchanged. To diagnose a slow switch, compare the worker stop, the last
+TS client disconnect and the new profile assignment in the server log.
+
 ### Startup measurements
 
 On 2026-12-24 the provider open call took 64–238 ms and fetching the master

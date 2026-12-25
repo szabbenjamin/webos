@@ -166,6 +166,12 @@ function createSweetTV(localStorage, transport) {
     return request;
   }
 
+  // Programme updates normally renew a playing account. Keep the same
+  // deadline on the TV while browsing or watching a different source.
+  if (!transport) setInterval(function () {
+    if (account && Date.now() >= account.until) session().catch(function () {});
+  }, 60000);
+
   function tv(path, body) {
     function send(auth, retry) {
       return post('TvService/' + path, body, auth.access).then(function (data) {

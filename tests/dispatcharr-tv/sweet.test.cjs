@@ -103,7 +103,7 @@ async function app(t, options = {}) {
           const reply = () => json({ result: 'OK',
             http_stream: { host: { address: 'cdn.test' }, url: id === 8 ? '/stream/opaque' : '/b.mpd' },
             ...(options.unknownDrm ? { scheme: 'HTTP_DASH', drm_type: 'UNSUPPORTED' }
-              : id === 8 ? { scheme: 'HTTP_HLS' } : { scheme: 'HTTP_DASH',
+              : id === 8 || options.allHls ? { scheme: 'HTTP_HLS' } : { scheme: 'HTTP_DASH',
               drm_type: 'DRM_WIDEVINE', license_server: 'https://license.test/provider' }) });
           if (options.hold && id === 8) { state.reply = reply; return; }
           return reply();
@@ -136,6 +136,10 @@ async function app(t, options = {}) {
       case '/api/epg/epgdata/': return json([]);
       case '/api/accounts/users/me/app-data/lg_dispatcharr_timeshift_req/':
         state.leases.push(req.postDataJSON().tvs.lg.uuid);
+        if (options.holdRelease && state.leases.at(-1) === null) {
+          state.release = () => json({});
+          return;
+        }
         return json({});
       default: return route.abort();
     }
@@ -446,6 +450,19 @@ test('startup renews a rejected session, tunes the last SWEET channel even offli
   assert.equal(await page.isVisible('#player'), false);
 });
 
+test('a running TV renews the pairing while idle without a live programme guide or a stream', async t => {
+  const s = await app(t, { signedIn: true });
+  const { page } = s;
+  await page.click('#account-tab');
+  await page.clock.fastForward(540000);
+  assert.equal(s.refreshes, 0);
+  await page.clock.fastForward(65000);
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem('sweetTV.session')).access === 'second');
+  assert.equal(s.refreshes, 1);
+  assert.equal(s.calls.filter(c => c.file.endsWith('/OpenStream.json')).length, 0);
+  assert.deepEqual(s.leases, []);
+});
+
 test('late response to the previous tune cannot replace the new channel', async t => {
   const s = await app(t, { signedIn: true, hold: true });
   const { page } = s;
@@ -606,6 +623,74 @@ test('a proxy-only station has server rewind and a numeric DVR target even when 
   assert.equal(s.recordings[0].channel, 23);
   assert.equal(Date.parse(s.recordings[0].end_time) - Date.parse(s.recordings[0].start_time), 900000);
   assert.equal(s.leases[0], 'second');
+});
+
+test('paired TV2 plays immediately while its buffer waits for RTL to release the single slot', async t => {
+  const s = await pairedLive(t, { allHls: true, holdRelease: true,
+    buffers: { second: { ready: true, url: buffer } } });
+  const { page, leases } = s;
+  await page.keyboard.press('PageUp');
+  await page.waitForFunction(() => video.firstElementChild?.src === 'https://cdn.test/b.mpd');
+  await page.evaluate(() => {
+    bufferReady(0, 48);
+    video.play();
+    video.dispatchEvent(new Event('playing'));
+  });
+  assert.match(await page.textContent('#player-title'), /TV2/);
+  // A stale ready flag must not satisfy a rewind before the new lease.
+  await page.keyboard.press('ArrowLeft');
+  await page.clock.fastForward(7100);
+  assert.deepEqual(leases, ['first', null]);
+  const released = page.waitForResponse(r => r.request().method() === 'PUT');
+  await s.release();
+  await (await released).finished();
+  await page.clock.fastForward(4000);
+  assert.deepEqual(leases, ['first', null]);
+  assert.equal(await currentSource(page), 'https://cdn.test/b.mpd');
+  await page.clock.fastForward(3000);
+  await page.waitForFunction(url => video.src === url, buffer);
+  assert.deepEqual(leases, ['first', null, 'second']);
+});
+
+test('server-only TV2 starts after RTL releases the single slot', async t => {
+  const { page, leases } = await app(t, { rows: mergedRows, buffers: {
+    first: { ready: true, url: buffer }, second: { ready: true, url: buffer }
+  } });
+  await page.click('[data-channel="8"]');
+  await page.waitForFunction(url => video.src === url, buffer);
+  await page.evaluate(() => video.dispatchEvent(new Event('playing')));
+  const released = page.waitForResponse(r => r.request().method() === 'PUT' && r.request().postDataJSON().tvs.lg.uuid === null);
+  await page.keyboard.press('PageUp');
+  await (await released).finished();
+  await page.clock.fastForward(5000);
+  assert.deepEqual(leases, ['first', null]);
+  await page.clock.fastForward(2000);
+  await page.waitForFunction(url => video.src === url, buffer);
+  assert.deepEqual(leases, ['first', null, 'second']);
+  assert.match(await page.textContent('#player-title'), /TV2/);
+});
+
+test('rapid unpaired switches cancel a pending buffer and keep the original channel usable', async t => {
+  const { page, leases } = await app(t, { rows: mergedRows, buffers: {
+    first: { ready: true, url: buffer }, second: { ready: true, url: buffer }
+  } });
+  await page.click('[data-channel="8"]');
+  await page.waitForFunction(url => video.src === url, buffer);
+  await page.evaluate(() => video.dispatchEvent(new Event('playing')));
+  const released = page.waitForResponse(r => r.request().method() === 'PUT' && r.request().postDataJSON().tvs.lg.uuid === null);
+  await page.keyboard.press('PageUp');
+  await (await released).finished();
+  await page.clock.fastForward(3000);
+  assert.deepEqual(leases, ['first', null]);
+  assert.match(await page.textContent('#position'), /SWEET.TV-fiók/);
+  await page.keyboard.press('PageDown');
+  await page.waitForFunction(url => video.src === url, buffer);
+  await page.evaluate(() => video.dispatchEvent(new Event('playing')));
+  const heartbeat = page.waitForResponse(r => r.request().method() === 'PUT' && r.request().postDataJSON().tvs.lg.uuid === 'first');
+  await page.clock.fastForward(17000);
+  await heartbeat;
+  assert.deepEqual(leases, ['first', null, 'first', 'first']);
+  assert.match(await page.textContent('#player-title'), /RTL/);
 });
 
 test('old and proxy recording IDs share badges and cannot create a duplicate', async t => {
