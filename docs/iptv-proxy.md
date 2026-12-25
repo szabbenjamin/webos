@@ -87,6 +87,18 @@ temporary worker request. This check covers server playback. The
 [LG test](iptv-live.md#rewind-when-the-server-has-no-video-in-167)
 covered fallback while unpaired.
 
+The first scheduled renewal after pairing was due at 15:20:16 local time
+on 2026-12-25. The running proxy saved the renewed session at 15:21:04
+without another pairing or container restart. The new access token
+returned 168 channels. A separate check used the TV2 HD row with only
+SWEET.TV stream 175 to rule out playback through a backup. After 7.3
+seconds the worker had 20 seconds of video. The playlist grew to 132
+seconds with 1920×1080 H.264 and Hungarian-tagged stereo AAC. In Chromium,
+three **◀** presses moved playback from 120.00 to 30.85 seconds. The
+frame held for nine seconds and playback resumed from there. **Élő
+adás** returned within four seconds of the edge. The [proxy tests](../tests/dispatcharr-tv/proxy.test.cjs)
+also simulate two successive renewals and the next stream request.
+
 When checking duration, count only segments with a URI. Dispatcharr
 can put `#EXT-X-PROGRAM-DATE-TIME` between `#EXTINF` and that URI.
 The [browser tests](../tests/dispatcharr-tv/sweet.test.cjs) also cover

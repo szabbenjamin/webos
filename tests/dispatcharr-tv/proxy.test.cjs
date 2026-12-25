@@ -111,6 +111,40 @@ test('an idle proxy renews when due, retries network failures and picks up a new
   assert.match(await (await list()).text(), /,TV2\n/);
 });
 
+test('successive idle renewals use the rotated credentials on the next live tune', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const { store } = pairedStore();
+  const refreshes = [], guides = [], streams = [];
+  const proxy = service(store, {
+    key, origin, peer: '127.0.0.1', request: async () => new Response('', { status: 503 })
+  }, async (path, data, access) => {
+    if (path === 'AuthenticationService/Token') {
+      refreshes.push(data.refresh_token);
+      return { access_token: 'access-' + refreshes.length, refresh_token: 'refresh-' + refreshes.length, expires_in: 10800 };
+    }
+    if (path === 'TvService/GetChannels') {
+      guides.push(access);
+      return { status: 'OK', list: [{ id: 11, name: 'TV2 HD' }] };
+    }
+    assert.equal(path, 'TvService/OpenStream');
+    streams.push(access);
+    return { result: 'OK', scheme: 'HTTP_HLS', http_stream: { host: { address: 'stream.test' }, url: '/live' } };
+  });
+  await proxy.renew();
+  // The three-hour session renews after 162 minutes.
+  t.mock.timers.tick(161 * 60000);
+  await proxy.renew();
+  assert.deepEqual(refreshes, ['original']);
+  t.mock.timers.tick(60000);
+  await proxy.renew();
+  assert.deepEqual(refreshes, ['original', 'refresh-1']);
+  assert.deepEqual(guides, ['access-1', 'access-2']);
+  assert.deepEqual(streams, []);
+  const get = await serve(t, proxy.handle);
+  assert.equal((await get('live/11.m3u8')).status, 302);
+  assert.deepEqual(streams, ['access-2']);
+});
+
 test('a concurrent tune and idle renewal use one refresh and open just the requested stream', async t => {
   const { store } = pairedStore();
   const started = Promise.withResolvers();
