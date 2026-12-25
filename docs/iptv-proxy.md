@@ -52,6 +52,23 @@ account.
 
 ## Session renewal
 
+At 11:02 local time on 2026-12-25 a scheduled renewal failed. The saved
+proxy session disappeared and subsequent TV2 requests logged
+`SWEET.TV pairing required`. The LG was still paired. The original
+response was not logged, so the reason for the failed renewal is unknown.
+Before 1.6.7 a single renewal response without an access token could
+delete the login and request a remote logout.
+
+In 1.6.7 the shared TV and proxy client keeps the saved login after
+such an early response. It tries the current access token on the next
+API request and backs off scheduled renewal for 30 seconds in memory.
+An explicit authentication rejection on the API call triggers an
+immediate refresh. Only an explicit authentication rejection of that
+refresh clears the local pairing. Only signing out requests a remote
+logout. A previously deleted pairing still requires a new device code.
+The [TV fallback](iptv-live.md#rewind-when-the-server-has-no-video-in-167)
+keeps short rewinds usable while the server recovers.
+
 At startup and once a minute the proxy checks the local renewal time.
 The shared client sets it at 90% of the access token lifetime. When due,
 a small guide request triggers normal renewal even if the TV is idle.

@@ -1,5 +1,35 @@
 # Live TV startup on LG webOS
 
+## Rewind when the server has no video in 1.6.7
+
+On 2026-12-25 the paired LG was playing TV2 directly at 1920×1080.
+The background worker had been running for 46 minutes with `ready: false`
+and no refusal. The [proxy needed pairing](iptv-proxy.md#session-renewal).
+Each rewind could spend another 40 seconds waiting. At inspection the
+48-second TV window had already moved past the displayed frame.
+
+On the same LG with 1.6.7 and the server still unpaired, the TV2
+player moved from 69.085 to 44.000 seconds, the start of its 44–92
+second window. The first reading at the new position was 53 ms after
+the press. Playback advanced to 51.218 seconds with 1920×1080 video
+and an enabled audio track. All 11 installed files matched the package.
+
+On direct SWEET.TV playback with a seekable TV window, **◀** and resume
+now use that window on the first reply reporting a worker still without
+usable media after 40 seconds. For a new, missing or slow worker, the
+player allows 2.5 seconds for the status and playlist together. This
+includes one more scheduled poll. Further presses accumulate without
+extending the wait. The old reply cannot move the player after fallback.
+The message **Csak a tévé puffere érhető el.** shows the local limit.
+**A puffer eleje** means the TV cannot go back further on its own.
+
+The background request stays active. Press **◀** again to check for
+recovery. During a channel change the [slot handover](#fast-sweettv-channel-changes-in-164)
+still applies. While holding a pause or without a native range, the
+player can still wait up to 40 seconds. A missing part of the broadcast
+cannot be reconstructed from a new buffer. Use **Elejéről** or
+**Visszanézés** where provider replay is available.
+
 ## Programme details during rewind in 1.6.6
 
 The player overlay follows the programme at the playback position. Its
@@ -405,8 +435,8 @@ for FFmpeg and the first playable HLS segments. The paired device gets
 eight seconds when a fallback is present, otherwise 20 seconds.
 The controls remain visible during startup. The first `playing` event
 cancels the deadline and saves the channel for the next launch. A failed
-tune releases the buffer and returns to the list. The separate 40-second
-wait for a rewind buffer during direct playback still applies.
+tune releases the buffer and returns to the list. Rewind has its own
+[deadline](#rewind-when-the-server-has-no-video-in-167).
 
 ## Diagnosing a channel that will not start
 

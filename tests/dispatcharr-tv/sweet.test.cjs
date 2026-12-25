@@ -1165,7 +1165,25 @@ test('paused webOS buffer updates without media events and a restarted worker re
   assert.deepEqual(await page.evaluate(() => [video.currentTime, video.paused]), [67, false]);
 });
 
-test('the 40 second deadline works with an in-flight reply and a retry uses the recovered buffer', async t => {
+test('a long-running worker without media uses the LG window on the first reply and retries on the next press', async t => {
+  const buffers = { first: { ready: false, started_at: Date.now() / 1000 - 2765 } };
+  const { page, leases, calls } = await pairedLive(t, { buffers });
+  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 1000)));
+  const poll = page.waitForResponse('**/lg_dispatcharr_timeshift/');
+  await page.keyboard.press('ArrowLeft');
+  await (await poll).finished();
+  await page.waitForFunction(() => video.currentTime === 10, null, { polling: 20 });
+  assert.match(await page.textContent('#position'), /tévé.*0:48 elérhető/);
+  assert.equal(await currentSource(page), adaptive);
+  assert.deepEqual(leases, ['first']);
+  buffers.first = { ready: true, url: buffer };
+  await page.keyboard.press('ArrowLeft');
+  await page.waitForFunction(url => video.src === url, buffer, { polling: 20 });
+  assert.deepEqual(await page.evaluate(() => bufferReady(0, 200)), [132, false]);
+  assert.equal(calls.some(c => c.data.epg_id), false);
+});
+
+test('a delayed reply cannot take over after a short native fallback and retry uses the recovered buffer', async t => {
   const buffers = {};
   const { page } = await pairedLive(t, { buffers });
   const first = page.waitForResponse('**/lg_dispatcharr_timeshift/');
@@ -1178,8 +1196,10 @@ test('the 40 second deadline works with an in-flight reply and a retry uses the 
   }, { times: 1 });
   await page.clock.fastForward(2000);
   await late;
-  await page.clock.fastForward(38500);
-  assert.match(await page.textContent('#position'), /nem indult el időben/);
+  await page.clock.fastForward(600);
+  assert.match(await page.textContent('#position'), /tévé.*0:48 elérhető/);
+  const native = await page.evaluate(() => video.currentTime);
+  assert.ok(Math.abs(native - 7.4) < 1, String(native));
   await finish();
   await page.clock.fastForward(2200);
   assert.equal(await currentSource(page), adaptive);
@@ -1187,7 +1207,31 @@ test('the 40 second deadline works with an in-flight reply and a retry uses the 
   await page.keyboard.press('ArrowLeft');
   await page.waitForFunction(url => video.src === url, buffer);
   const [time] = await page.evaluate(() => bufferReady(0, 200));
-  assert.ok(Math.abs(time - 122) < 1, String(time));
+  assert.ok(Math.abs(time - (200 - (48 - native) - 30)) < 1, String(time));
+});
+
+test('a held pause gets a short native resume deadline even when a playlist request stalls', async t => {
+  const { page } = await pairedLive(t, { buffers: { first: { ready: true, url: buffer } }, holdPlaylist: true });
+  const pending = page.waitForRequest('**/index.m3u8');
+  await page.keyboard.press('Enter');
+  await pending;
+  await page.clock.fastForward(5000);
+  assert.deepEqual(await page.evaluate(() => [video.currentTime, video.paused]), [40, true]);
+  await page.evaluate(() => { video.seekable.end = () => 53; });
+  await page.keyboard.press('Enter');
+  await page.clock.fastForward(2600);
+  assert.equal(await page.evaluate(() => video.paused), false);
+  assert.match(await page.textContent('#position'), /tévé/);
+});
+
+test('without any native range a delayed worker still gets the full startup deadline', async t => {
+  const { page } = await pairedLive(t, { holdState: true });
+  await page.evaluate(() => { video.seekable = { length: 0 }; });
+  await page.keyboard.press('ArrowLeft');
+  await page.clock.fastForward(39000);
+  assert.match(await page.textContent('#position'), /Puffer betöltése/);
+  await page.clock.fastForward(1100);
+  assert.match(await page.textContent('#position'), /nem indult el időben/);
 });
 
 test('a playlist with no complete segment times out without discarding the paused frame', async t => {

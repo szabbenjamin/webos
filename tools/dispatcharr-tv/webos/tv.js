@@ -33,6 +33,7 @@
   var leaseWrite = Promise.resolve();
   var releasedProxy;
   var bufferStarting = 'A szerverpuffer még épül. A tévé pufferét használjuk.';
+  var nativeOnly = 'Csak a tévé puffere érhető el.';
   var recordingList = [];
   var recordingsByChannel = Object.create(null);
   var recordingsPending;
@@ -1141,7 +1142,8 @@
   function stopBufferWatch(session) {
     clearInterval(session.poll);
     clearTimeout(session.bufferTimeout);
-    session.poll = session.pollNow = session.bufferTimeout = null;
+    clearTimeout(session.nativeTimeout);
+    session.poll = session.pollNow = session.bufferTimeout = session.nativeTimeout = null;
   }
 
   function keepNative(session, text) {
@@ -1236,7 +1238,18 @@
         showTransport();
       } else playerError(session, text);
     }
+    function nativeAvailable() {
+      return session.direct && session.sweet && !session.pendingLease && video.seekable.length;
+    }
     function deadline() {
+      // The background worker may have been trying a dead source since
+      // tuning. Allow one more poll, but keep the moving LG window usable
+      // even if the state or playlist request never comes back.
+      if (nativeAvailable() && !session.bufferSeek.hold && !session.nativeTimeout) {
+        session.nativeTimeout = setTimeout(function () {
+          if (active() && nativeAvailable()) keepNative(session, nativeOnly);
+        }, 2500);
+      }
       if (session.bufferTimeout) return;
       session.bufferTimeout = setTimeout(function () {
         if (active()) fail('A visszatekerési puffer nem indult el időben.');
@@ -1244,7 +1257,8 @@
     }
     function ready() {
       clearTimeout(session.bufferTimeout);
-      session.bufferTimeout = null;
+      clearTimeout(session.nativeTimeout);
+      session.bufferTimeout = session.nativeTimeout = null;
     }
     function poll() {
       if (waiting || !active() || session.pendingLease) return;
@@ -1255,6 +1269,9 @@
         if (!buffer || !buffer.ready || !/^\/logos\/lg-dispatcharr-ts\/[a-f0-9]{32}\/index\.m3u8$/.test(buffer.url)) {
           if ((state.refused || {})[session.uuid]) return fail('A visszatekerési puffer nem érhető el.');
           if (session.direct) {
+            if (nativeAvailable() && buffer && buffer.started_at > 0 && Date.now() - buffer.started_at * 1000 >= 40000) {
+              return keepNative(session, nativeOnly);
+            }
             session.bufferSeek.duration = 0;
             deadline();
           }
@@ -1648,7 +1665,9 @@
       var status = session.bufferError || (video.paused ? 'Élő adás szünetel' : 'Élő adás');
       if (session.bufferError && video.seekable.length) {
         var native = range();
+        if (video.paused) status += ' · Szünet';
         if (video.currentTime <= native[0] + 1) status += ' · A puffer eleje';
+        if (directLag() >= 8) status += ' · −' + durationLabel(directLag());
         status += ' · ' + durationLabel(native[1] - native[0]) + ' elérhető';
       }
       if (pending) {

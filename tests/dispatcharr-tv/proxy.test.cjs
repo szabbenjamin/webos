@@ -142,6 +142,69 @@ test('a concurrent tune and idle renewal use one refresh and open just the reque
   assert.equal(opens, 1);
 });
 
+test('one rejected early renewal does not log out a working proxy and the next renewal can recover', async t => {
+  const { store } = pairedStore();
+  const calls = [];
+  let accept = false;
+  const proxy = service(store, { key, origin, peer: '127.0.0.1' }, async (path, data, access) => {
+    calls.push(path);
+    if (path === 'AuthenticationService/Token') {
+      assert.equal(data.refresh_token, 'original');
+      return accept ? { access_token: 'second', refresh_token: 'rotated' } : { status: 'NoAuth' };
+    }
+    assert.equal(path, 'TvService/GetChannels');
+    assert.equal(access, accept ? 'second' : 'first');
+    return { status: 'OK', list: [{ id: 11, name: 'RTL' }] };
+  });
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  await proxy.renew();
+  assert.equal(JSON.parse(store.getItem('sweetTV.session')).refresh, 'original');
+  accept = true;
+  t.mock.timers.tick(60001);
+  await proxy.renew();
+  assert.equal(JSON.parse(store.getItem('sweetTV.session')).refresh, 'rotated');
+  assert.deepEqual(calls, ['AuthenticationService/Token', 'TvService/GetChannels',
+    'AuthenticationService/Token', 'TvService/GetChannels']);
+});
+
+test('an incomplete renewal reply keeps the pairing even if the old access is rejected', async () => {
+  const { store } = pairedStore();
+  const proxy = service(store, { key, origin, peer: '127.0.0.1' }, async path =>
+    path === 'TvService/GetChannels' ? { code: 16 } : { code: 13 });
+  await assert.rejects(proxy.renew());
+  assert.equal(JSON.parse(store.getItem('sweetTV.session')).refresh, 'original');
+});
+
+test('a rejected API call bypasses the early renewal backoff and retries with the new token', async () => {
+  const { store } = pairedStore();
+  const tokens = [];
+  let renewals = 0;
+  const proxy = service(store, { key, origin, peer: '127.0.0.1' }, async (path, data, access) => {
+    if (path === 'AuthenticationService/Token') {
+      return ++renewals === 1 ? { status: 'NoAuth' } : { access_token: 'second', refresh_token: 'new' };
+    }
+    assert.equal(path, 'TvService/GetChannels');
+    tokens.push(access);
+    return access === 'first' ? { result: 'NoAuth' } : { status: 'OK', list: [] };
+  });
+  await proxy.renew();
+  assert.deepEqual(tokens, ['first', 'second']);
+  assert.equal(renewals, 2);
+  assert.equal(JSON.parse(store.getItem('sweetTV.session')).refresh, 'new');
+});
+
+test('confirmed rejection of both credentials allows pairing again without a remote logout', async () => {
+  const { store } = pairedStore();
+  const calls = [];
+  const proxy = service(store, { key, origin, peer: '127.0.0.1' }, async path => {
+    calls.push(path);
+    return { status: 'NoAuth' };
+  });
+  await assert.rejects(proxy.renew());
+  assert.equal(store.getItem('sweetTV.session'), null);
+  assert.deepEqual(calls, ['AuthenticationService/Token', 'TvService/GetChannels', 'AuthenticationService/Token']);
+});
+
 const high = '#EXT-X-STREAM-INF:BANDWIDTH=6000000,CODECS="avc1,mp4a",RESOLUTION=1920x1080';
 const low = '#EXT-X-STREAM-INF:BANDWIDTH=6200000,RESOLUTION=1280x720';
 

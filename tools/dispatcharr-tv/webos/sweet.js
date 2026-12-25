@@ -128,12 +128,20 @@ function createSweetTV(localStorage, transport) {
     }).catch(fail);
   }
 
-  function disconnect() {
-    var old = account;
+  function clearSession() {
     cancel();
     localStorage.removeItem(key);
     account = refreshing = guide = null;
+  }
+
+  function disconnect() {
+    var old = account;
+    clearSession();
     if (old && old.refresh) post('SigninService/Logout', { refresh_token: old.refresh }).catch(function () {});
+  }
+
+  function noAuth(data) {
+    return data.status === 'NoAuth' || data.result === 'NoAuth' || data.code === 16;
   }
 
   function session(force) {
@@ -151,8 +159,16 @@ function createSweetTV(localStorage, transport) {
       .then(function (data) {
         if (old !== account) throw new Error(expired);
         if (!data.access_token) {
-          if (valid) return old;
-          disconnect();
+          // Renewal runs at 90% of the lifetime. Let the next API call
+          // check the existing access token. A rejection there forces
+          // another refresh immediately, bypassing this short backoff.
+          if (!force) {
+            if (!valid) old.until = Date.now() + 30000;
+            return old;
+          }
+          if (!noAuth(data)) throw new Error('Nem sikerült megújítani a SWEET.TV-bejelentkezést.');
+          // Only an explicit sign-out should revoke the device remotely.
+          clearSession();
           throw new Error(expired);
         }
         return save(old.device, data, old.refresh);
@@ -176,7 +192,7 @@ function createSweetTV(localStorage, transport) {
     function send(auth, retry) {
       return post('TvService/' + path, body, auth.access).then(function (data) {
         if (!account || account.device !== auth.device) throw new Error(expired);
-        if (data.status !== 'NoAuth' && data.result !== 'NoAuth' && data.code !== 16) return data;
+        if (!noAuth(data)) return data;
         if (!retry) throw new Error(expired);
         return session(account === auth).then(function (renewed) { return send(renewed, false); });
       });
