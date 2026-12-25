@@ -69,6 +69,29 @@ logout. A previously deleted pairing still requires a new device code.
 The [TV fallback](iptv-live.md#rewind-when-the-server-has-no-video-in-167)
 keeps short rewinds usable while the server recovers.
 
+After pairing the server again at 12:38 on 2026-12-25, the running
+proxy served both TV2 and RTL. On both channels the first and last
+segments checked contained 1920×1080 H.264 and stereo AAC. TV2 marked
+the audio as Hungarian. RTL had no language tag. On a repeat RTL start
+the worker had 16 seconds of video after 4.1 seconds and 40 seconds
+after 17 seconds.
+
+On TV2 the worker's playlist grew from 36 to 144 seconds. In an
+isolated Chromium run of the 1.6.7 player, hls.js played this real
+Dispatcharr feed while the LG remained on another app. Three **◀**
+presses moved playback from 132.01 to 42.88 seconds. During a nine-second
+pause the frame stayed at 42.88 seconds as the window grew to 156 seconds.
+Playback resumed to 45.89 seconds in three seconds and **Élő adás**
+returned to within 3.01 seconds of the edge. The test released its
+temporary worker request. This check covers server playback. The
+[LG test](iptv-live.md#rewind-when-the-server-has-no-video-in-167)
+covered fallback while unpaired.
+
+When checking duration, count only segments with a URI. Dispatcharr
+can put `#EXT-X-PROGRAM-DATE-TIME` between `#EXTINF` and that URI.
+The [browser tests](../tests/dispatcharr-tv/sweet.test.cjs) also cover
+resuming a paused TV frame after the server recovers with this format.
+
 At startup and once a minute the proxy checks the local renewal time.
 The shared client sets it at 90% of the access token lifetime. When due,
 a small guide request triggers normal renewal even if the TV is idle.

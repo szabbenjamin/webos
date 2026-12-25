@@ -1183,6 +1183,26 @@ test('a long-running worker without media uses the LG window on the first reply 
   assert.equal(calls.some(c => c.data.epg_id), false);
 });
 
+test('resume after server recovery uses timestamped Dispatcharr segments beyond the paused LG window', async t => {
+  const worker = { ready: false, started_at: Date.now() / 1000 - 2765 };
+  // Dispatcharr places a time tag between the duration and each segment.
+  const manifest = '#EXTM3U\n#EXT-X-TARGETDURATION:4\n' + Array.from({ length: 36 }, (_, i) =>
+    '#EXTINF:4.000000,\n#EXT-X-PROGRAM-DATE-TIME:' + new Date(i * 4000).toISOString() + '\nseg_' + i + '.ts\n').join('');
+  const { page, calls } = await pairedLive(t, { buffers: { first: worker }, manifest });
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.getElementById('position').textContent.includes('Csak a tévé'));
+  await page.clock.fastForward(90000);
+  assert.deepEqual(await page.evaluate(() => [video.currentTime, video.paused]), [40, true]);
+  await page.evaluate(() => { video.seekable = { length: 1, start: () => 90, end: () => 138 }; });
+  Object.assign(worker, { ready: true, url: buffer });
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(url => video.src === url, buffer);
+  const [time, paused] = await page.evaluate(() => bufferReady(0, 132));
+  assert.ok(Math.abs(time - (132 - 8 - 90)) < 1, String(time));
+  assert.equal(paused, false);
+  assert.equal(calls.some(c => c.data.epg_id), false);
+});
+
 test('a delayed reply cannot take over after a short native fallback and retry uses the recovered buffer', async t => {
   const buffers = {};
   const { page } = await pairedLive(t, { buffers });
