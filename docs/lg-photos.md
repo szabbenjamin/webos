@@ -13,6 +13,15 @@ The remote event can also reach the underlying app. HDMI and the built-in
 TV tuner are excluded because these signals cannot establish their playback
 state reliably. Apps that play without reporting a player to ACB may look idle.
 
+On webOS 4.4, Stremio Origin can report both ACB states as `paused` while
+the same pipeline still reports `mediaState: play`. While `tv.stremioorigin.app`
+is in front, the watcher also checks `com.webos.media/getActivePipelines`
+every two seconds and before opening the window. It matches by pipeline ID
+or app ID. Every matching pipeline must report `pause` or `stop`, and every
+ACB player must have a matching pipeline. Missing or uncertain data resets
+the timer. The Stremio menu with no players can still show photos after
+120 seconds. Avoid logging full pipeline replies as they include stream URLs.
+
 The TV requests the top folder with a depth-one PROPFIND over HTTPS. JPEG
 and PNG files up to 16 MiB are shuffled. No video, nested folders or redirects.
 

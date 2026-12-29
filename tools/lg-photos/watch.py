@@ -9,6 +9,8 @@ import subprocess
 import time
 
 CURRENT = '/tmp/lg-photos/current'
+STREMIO = 'tv.stremioorigin.app'
+PIPELINES = 'com.webos.media/getActivePipelines'
 SERVICES = {
     'power': 'com.webos.service.tvpower/power/getPowerState',
     'app': 'com.webos.applicationManager/getForegroundAppInfo',
@@ -29,6 +31,22 @@ def idle_app(states):
         for key in ('playStateNow', 'playStateNext'):
             if player.get(key) not in ('paused', 'stopped', 'idle', 'unloaded'):
                 return None
+    # On webOS 4 ACB can stay paused throughout a playing Stremio film.
+    if app == STREMIO:
+        pipelines = states.get('pipelines')
+        if not isinstance(pipelines, list):
+            return None
+        pending = set(player.get('pipelineId') for player in media['acbs'])
+        for pipeline in pipelines:
+            pid = pipeline.get('id')
+            if ((pid and pid in pending) or STREMIO in
+                    (pipeline.get('appId'), pipeline.get('currentAppId'))):
+                if pipeline.get('mediaState') not in ('pause', 'stop'):
+                    return None
+                if pid:
+                    pending.discard(pid)
+        if pending:
+            return None
     return app
 
 
@@ -77,17 +95,21 @@ def clear(destination=CURRENT):
             os.unlink(path)
 
 
-def snapshot():
+def query(service):
     # Keep stdin open until the reply. webOS 4 luna-send quits on EOF.
-    result = {}
-    for key, service in SERVICES.items():
-        process = subprocess.Popen(['luna-send', '-n', '1', '-w', '1500',
-                                    'luna://' + service, '{}'], stdin=subprocess.PIPE,
-                                   stdout=subprocess.PIPE, close_fds=True)
-        try:
-            result[key] = json.loads(process.stdout.read())
-        finally:
-            process.wait()
+    process = subprocess.Popen(['luna-send', '-n', '1', '-w', '1500',
+                                'luna://' + service, '{}'], stdin=subprocess.PIPE,
+                               stdout=subprocess.PIPE, close_fds=True)
+    try:
+        return json.loads(process.stdout.read())
+    finally:
+        process.wait()
+
+
+def snapshot():
+    result = {key: query(service) for key, service in SERVICES.items()}
+    if result['app'].get('appId') == STREMIO:
+        result['pipelines'] = query(PIPELINES)
     return result
 
 
@@ -112,6 +134,7 @@ def watch():
             subscriptions[fd] = (key, process)
             buffers[fd] = b''
         clear()
+        pipeline_refresh = 0
         refresh = uptime() + 30
         print('Watching LG playback and remote')
         while True:
@@ -135,6 +158,12 @@ def watch():
             if now >= refresh:
                 states = snapshot()
                 refresh = now + (5 if worker else 30)
+                pipeline_refresh = now + 2
+            elif states.get('app', {}).get('appId') != STREMIO:
+                states.pop('pipelines', None)
+            elif now >= pipeline_refresh or 'pipelines' not in states:
+                states['pipelines'] = query(PIPELINES)
+                pipeline_refresh = now + 2
             ready = timer.ready(now, idle_app(states), touched)
             if worker and (not ready or worker.poll() is not None or
                            (window and window.poll() is not None) or

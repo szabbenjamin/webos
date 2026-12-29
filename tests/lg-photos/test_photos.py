@@ -8,7 +8,7 @@ import unittest
 
 sys.path.insert(0, os.path.abspath('tools/lg-photos'))
 from photos import children, feed, NoRedirect, wait_for_display
-from watch import clear, idle_app, IdleTimer, notification
+from watch import clear, idle_app, IdleTimer, notification, snapshot, STREMIO, PIPELINES
 
 
 class PhotoTest(unittest.TestCase):
@@ -57,6 +57,37 @@ class PhotoTest(unittest.TestCase):
             media['appId'] = self.states['app']['appId'] = app
             self.assertIsNone(idle_app(self.states))
         self.assertIsNone(idle_app({}))
+
+    def test_stremio_play_overrides_stale_acb_pause(self):
+        self.states['app']['appId'] = self.states['media']['appId'] = STREMIO
+        self.player['pipelineId'] = 'film'
+        pipeline = dict(id='film', mediaState='play')
+        timer = IdleTimer()
+        with patch('watch.query', side_effect=[self.states['power'], self.states['app'],
+                                               self.states['media'], [pipeline]]) as query:
+            states = snapshot()
+            query.assert_called_with(PIPELINES)
+        for now in (0, 120, 240):
+            self.assertIsNone(idle_app(states))
+            self.assertFalse(timer.ready(now, idle_app(states)))
+        pipeline['mediaState'] = 'pause'
+        self.assertFalse(timer.ready(241, idle_app(states)))
+        self.assertTrue(timer.ready(361, idle_app(states)))
+        pipeline['mediaState'] = 'play'
+        self.assertFalse(timer.ready(362, idle_app(states)))
+
+    def test_stremio_requires_known_idle_pipelines(self):
+        self.states['app']['appId'] = self.states['media']['appId'] = STREMIO
+        self.player['pipelineId'] = 'film'
+        for pipelines in (None, {}, [], [dict(id='film', mediaState='loading')]):
+            self.states['pipelines'] = pipelines
+            self.assertIsNone(idle_app(self.states))
+        self.states['media']['acbs'] = []
+        self.states['pipelines'] = [dict(appId='other', mediaState='play')]
+        self.assertEqual(idle_app(self.states), STREMIO)
+        for key in ('appId', 'currentAppId'):
+            self.states['pipelines'] = [{key: STREMIO, 'mediaState': 'play'}]
+            self.assertIsNone(idle_app(self.states))
 
     def test_followup_without_handshake(self):
         message = b'{"appId":"youtube","acbs":[{"playStateNow":"playing"}]}'
