@@ -3,7 +3,8 @@
 const fs = require('node:fs');
 const http = require('node:http');
 const { timingSafeEqual } = require('node:crypto');
-const createSweetTV = require('../webos/sweet.js');
+const createSweetTV = require('./sweet.js');
+const relay = require('./relay.cjs');
 
 const xml = value => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;')
   .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '');
@@ -103,12 +104,21 @@ async function loadPlaylist(url, request) {
   }
 }
 
-function handler(source, { origin, key, peer, request = fetch }) {
+function handler(source, options) {
+  const { origin, key, peer, request = fetch, tvKey, tvPeer } = options;
   if (!/^[a-f0-9]{64}$/.test(key) || !peer || !/^http:\/\/[0-9.]+:\d+$/.test(origin)) {
     throw Error('Set proxy origin, private key and Dispatcharr address');
   }
   // Restrict both the source IP and path. Never trust forwarded headers or the Host header.
   const root = origin + '/' + key;
+  const current = typeof source === 'function' ? source : () => source;
+  // The TV starts first. Its Dispatcharr rewind worker can reuse this
+  // same live open once without asking the provider for a second stream.
+  let live;
+  if (tvKey && tvKey === key) throw Error('Use separate TV and Dispatcharr keys');
+  const tv = (tvKey || tvPeer) && relay(options, current, (client, id, media) => {
+    live = { client, id, media, until: Date.now() + 30000 };
+  });
   let cache;
   function catalogue(client) {
     if (!cache || cache.client !== client || Date.now() >= cache.until) {
@@ -125,17 +135,22 @@ function handler(source, { origin, key, peer, request = fetch }) {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Referrer-Policy', 'no-referrer');
     const deny = code => { res.writeHead(code); res.end(); };
+    if (tv && req.url.startsWith('/tv/')) return tv(req, res);
     const parts = /^\/([a-f0-9]{64})\/(playlist\.m3u|epg\.xml|live\/([1-9]\d*)\.m3u8)$/.exec(req.url);
     if (req.socket.remoteAddress !== peer || !parts || !timingSafeEqual(Buffer.from(parts[1]), Buffer.from(key))) return deny(404);
     if (!['GET', 'HEAD'].includes(req.method)) return deny(405);
     let client;
     try {
-      client = typeof source === 'function' ? source() : source;
+      client = current();
       const data = await catalogue(client);
       if (parts[3]) {
         const channel = data.channels.find(c => String(c.sweet) === parts[3]);
         if (!channel) return deny(404);
-        const media = await client.open(channel.sweet);
+        let media;
+        if (live && live.client === client && live.id === channel.sweet && Date.now() < live.until) {
+          media = live.media;
+          live = null;
+        } else media = await client.open(channel.sweet);
         if (media.dash || media.license || !media.url.startsWith('https://')) return deny(415);
         const master = await loadPlaylist(media.url, request);
         if (master) {
@@ -164,7 +179,15 @@ function service(store, options, send = post) {
     const current = store.getItem('sweetTV.session');
     if (!client || current !== saved) {
       saved = current;
-      client = createSweetTV(store, send);
+      // A token rotation belongs to the same login. Preserve its playing
+      // sessions, but invalidate them when pairing replaces the file.
+      client = createSweetTV({
+        ...store,
+        setItem(name, value) {
+          store.setItem(name, value);
+          if (name === 'sweetTV.session') saved = value;
+        }
+      }, send);
     }
     return client;
   }
@@ -189,7 +212,8 @@ if (require.main === module) {
       err => { console.error(err.message); process.exitCode = 1; });
   } else {
     const proxy = service(store, {
-      origin: process.env.PROXY_ORIGIN, key: process.env.PROXY_KEY, peer: process.env.DISPATCHARR_IP
+      origin: process.env.PROXY_ORIGIN, key: process.env.PROXY_KEY, peer: process.env.DISPATCHARR_IP,
+      tvKey: process.env.TV_KEY, tvPeer: process.env.TV_IP
     });
     const renew = () => proxy.renew().catch(() => console.error('SWEET.TV session renewal failed'));
     renew();

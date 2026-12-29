@@ -1,21 +1,34 @@
 # Private SWEET.TV proxy for Dispatcharr
 
-The [proxy](../tools/dispatcharr-tv/proxy/proxy.cjs) provides a live M3U
-playlist, XMLTV metadata and stable channel URLs for Dispatcharr. It uses
-the [same client](../tools/dispatcharr-tv/webos/sweet.js) as the LG, with
-its own device ID and login. The [LG](iptv-live.md) works independently.
-Pairing this server counts as another device on the subscription.
+## Server login and media relay in 1.7.0
 
-The server caches metadata for five minutes. Every tune requests a fresh
-stream for a channel in the account's available list. It rejects DASH
-and license-bearing streams. Dispatcharr runs FFmpeg to deliver its TS output. This service
-does not store video. Use the provider's replay feature for past programmes.
-Keep the server and Dispatcharr outputs private. This is an unofficial
+The [proxy](../tools/dispatcharr-tv/proxy/proxy.cjs) supplies M3U, XMLTV
+and live streams to Dispatcharr. The [TV relay](../tools/dispatcharr-tv/proxy/relay.cjs)
+runs in the same process using the same [provider client](../tools/dispatcharr-tv/proxy/sweet.js).
+Only this server signs in to SWEET.TV. The TV and Dispatcharr have
+different IP allowlists and independent keys. The TV key cannot read
+the Dispatcharr source playlist or access pairing and renewal.
+
+The TV uses `/tv/<TV_KEY>/catalogue`, `schedule/<channel>` and
+`open/<channel>[/<programme>]` under the same prefix. The server checks
+the subscription and replay permissions. The returned HLS references
+are opaque, session-local paths. The server fetches the provider
+playlists, rewrites audio, video and initialization URLs, and forwards
+media bytes without forwarding cookies or authorization headers.
+The relay never accepts a viewer-supplied upstream URL. It rejects
+redirects, DRM, DASH and unsupported URI extensions. The older
+Dispatcharr-only FFmpeg path can still use signed CDN links.
+
+A matching Dispatcharr worker can reuse the TV's live open once within
+30 seconds. A new tune or replay gets a new open. The relay holds
+up to six sessions with a two-hour idle limit and bounded URL maps in RAM.
+Video is streamed without a disk copy. Dispatcharr owns the longer
+rewind buffer and DVR. Keep both services private. This is an unofficial
 integration, subject to the [provider terms](https://sweet.tv/hu-hu/terms-of-use).
 
 ## Deployment
 
-Docker Compose runs the service as `sweet-dispatcharr` on the AIDE host.
+Docker Compose runs the service as `sweet-dispatcharr` on the private LAN.
 The private deployment directory is `~/.local/share/sweet-dispatcharr`.
 Copy the following files from the repository root for a fresh deployment.
 Use a private LAN address reachable by Dispatcharr and the actual source
@@ -26,11 +39,14 @@ subnet conflicts with another network.
 umask 077
 dir="$HOME/.local/share/sweet-dispatcharr"
 mkdir -p "$dir/state"
-cp tools/dispatcharr-tv/proxy/{proxy.cjs,compose.yaml} tools/dispatcharr-tv/webos/sweet.js "$dir/"
+cp tools/dispatcharr-tv/proxy/{proxy.cjs,relay.cjs,sweet.js,compose.yaml} "$dir/"
 cd "$dir"
 if [ ! -f .env ]; then
   printf 'PROXY_UID=%s\nPROXY_GID=%s\nPROXY_IP=%s\nDISPATCHARR_IP=%s\nPROXY_KEY=%s\n' \
     "$(id -u)" "$(id -g)" "${PROXY_IP:?}" "${DISPATCHARR_IP:?}" "$(openssl rand -hex 32)" > .env
+fi
+if ! grep -q '^TV_KEY=' .env; then
+  printf 'TV_IP=%s\nTV_KEY=%s\n' "${TV_IP:?}" "$(openssl rand -hex 32)" >> .env
 fi
 docker compose config --quiet
 docker compose run --rm -T --no-deps proxy node /app/proxy/proxy.cjs pair
@@ -44,13 +60,23 @@ key and any Dispatcharr backups out of source control. The proxy checks
 the connecting IP and a 64-digit hexadecimal key. It ignores forwarded
 headers. LAN HTTP is intended for a trusted private network only.
 
-To update, copy the three files again and run `docker compose up -d
+Set `TV_IP` to the LG's reserved address. Configure `relay` in the
+[private TV configuration](iptv-recordings.md#build-and-test) with the
+TV key. For a Dispatcharr-only deployment leave both TV settings unset.
+Only run the interactive pairing command for a new or revoked server
+login. Never run two renewal processes against the same session.
+
+To update, preserve the existing secrets and state, add the two TV
+settings once, copy all four files and run `docker compose up -d
 --force-recreate` from the deployment directory. Keep the existing key
 and session. To retire the service, disable its two Dispatcharr sources
 first, run `docker compose down` and remove that device from the SWEET.TV
 account.
 
 ## Session renewal
+
+The renewal rules below still apply to the server. References to an
+independent LG login and direct playback describe versions before 1.7.0.
 
 At 11:02 local time on 2026-12-25 a scheduled renewal failed. The saved
 proxy session disappeared and subsequent TV2 requests logged

@@ -1,5 +1,48 @@
 # Live TV startup on LG webOS
 
+## Server playback in 1.7.0
+
+The LG IPTV app needs **no SWEET.TV pairing**. Open **Élő TV** and select
+a station. The [server](iptv-proxy.md) owns the only provider login used
+by this app. The separate official SWEET.TV app is unaffected. On upgrade
+the IPTV app forgets its old local device ID and tokens without sending a
+logout. It keeps the last channel and the Dispatcharr login.
+
+The TV requests the guide, live HLS and **Visszanézés** from the private
+relay. Even the audio, variant playlists and video segments come from
+the LAN. The server verifies replay availability and returns local paths.
+**Elejéről** restarts the viewed programme when available. The TV can
+still fall back to the same station's Dispatcharr buffer on live startup.
+An archive failure never switches to live TV. Other stations use
+Dispatcharr from the start. The IPTV app no longer reads a public M3U,
+direct replacement URLs or a DASH license server.
+
+The live player starts with the short seekable HLS window while the
+Dispatcharr worker builds its two-hour sliding window. **OK** pauses
+or resumes. **◀** rewinds 30 seconds. **Élő adás** returns to the edge.
+If the worker is unavailable the player can use the short window as
+long as the relay is working. Without the relay, a working independent
+Dispatcharr source can still play. Selecting **Élő TV** retries loading
+a missing catalogue. The old dual-login instructions below describe
+earlier versions only.
+
+On 2026-12-29 at 13:37 the previous client tried RTL without a local
+login. Dispatcharr could not reach the proxy host and both backups
+timed out. At 18:01 the 18:00 news timer also failed with zero bytes.
+The server session renewed at 18:02. A working catalogue alone does not
+verify playback. Check the media and the worker separately.
+
+In an isolated Chromium check with hls.js 1.6.13 on 2026-12-29, the
+1.7.0 client loaded 255 stations and opened live RTL at 1920×1080.
+After 48 seconds, one **◀** press moved from 12 seconds behind live to
+42 seconds behind live on the 72-second Dispatcharr window. Playback
+held for 2.1 seconds and resumed. **Élő adás** returned within three
+seconds of the edge. **Elejéről** opened the news from the beginning.
+The browser contacted only local services. FFprobe also verified H.264
+1080p and Hungarian stereo AAC for live RTL, TV2 and the news archive.
+The browser check used a test instance of the server and the real
+Dispatcharr worker. It did not interrupt the official app on the TV.
+
 ## Rewind when the server has no video in 1.6.7
 
 On 2026-12-25 the paired LG was playing TV2 directly at 1920×1080.
@@ -448,18 +491,13 @@ tune releases the buffer and returns to the list. Rewind has its own
    the LG worker's `lg_dispatcharr_timeshift` state. A worker can be running
    with `ready: false` while the proxy is stuck connecting. If a separate
    channel works through the buffer, check the upstream source first.
-3. Add a verified replacement as a custom stream on the existing channel
-   and put it first. Keep the imported stream attached for later recovery.
-   This preserves the channel ID, guide links and recording schedules.
-   Use a stable playlist endpoint instead of a temporary CDN redirect.
-   For adaptive feeds, the deployed **Nuvio HLS HD** profile lets FFmpeg
-   select video and audio automatically with `-sn -dn -c copy`. Explicit
-   `-map 0:v:0` selected the lowest resolution on the tested MTVA feeds.
-4. Verify the proxy produces bytes. To enable fast direct startup as well,
-   add the new stream ID and URL to the private mapping and rebuild the
-   IPK. Restart the app after changing stream priority so it reloads the
-   channel list. To revert, restore the previous stream priority and
-   profile, then remove the unused private mapping on the next build.
+3. Check the relay's configured TV peer and dedicated key. For a live
+   issue verify that the server returns a local media playlist with
+   advancing segments. The TV must never receive provider URLs.
+4. For a broken independent source, change the stream order on the
+   existing Dispatcharr row and verify actual TS bytes. Retaining the
+   row preserves the numeric recording target. Restart the app to reload
+   updated rows. No external URL belongs in the TV package.
 
 On 2026-12-24 the M3U was available while several shared media servers
 timed out. The LG played M1, M2, M4 Sport, M5, Duna, Duna World, Euronews,
@@ -470,26 +508,21 @@ the time of this check.
 
 ## Build and verification
 
-Package with Bash, curl, sha256sum, tar and the webOS CLI. Use private
-paths for both arguments. The script stages the client, the supplied
-[Dispatcharr configuration](iptv-recordings.md) and a checksum-verified
-copy of dash.js 4.7.4 with its licenses. Keep the resulting IPK private.
+Package with Bash and the webOS CLI. Use private paths for both arguments.
+The script stages the client and the supplied [Dispatcharr configuration](iptv-recordings.md#build-and-test).
+Keep the IPK private. The server-side provider code is outside the package.
 
 ```sh
 tools/dispatcharr-tv/package-webos.sh "$CONFIG_JS" "$PRIVATE_OUTPUT_DIR"
-```
-
-Run the browser tests with Node.js 22, Playwright Chromium and FFmpeg.
-The live tests simulate native media events and both APIs. The SWEET.TV
-tests inspect the player configuration with a simulated license endpoint.
-To check an actual subscription, pair the TV, open channels from the
-account and check for decoded video, advancing playback and audio. Confirm
-that the guide and live list show the same stations and the mini-player
-keeps its selection across account settings.
-
-```sh
 node --test tests/dispatcharr-tv/*.test.cjs
 ```
+
+Run the tests with Node.js 22, Playwright Chromium and FFmpeg.
+The [relay tests](../tests/dispatcharr-tv/relay.test.cjs) simulate the
+upstream service. The [browser tests](../tests/dispatcharr-tv/sweet.test.cjs)
+check that the player only requests local services, including after an
+upgrade, a failure, a channel change and a rewind. For an actual check,
+verify the decoded video, advancing playback, audio and network destinations.
 
 On 2026-12-24 the LG on webOS 4.4 loaded 160 Dispatcharr channels with
 1.4.0 installed. The TV displayed a SWEET.TV pairing code while the

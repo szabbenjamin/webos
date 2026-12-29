@@ -12,12 +12,15 @@ services:
       PROXY_ORIGIN: "http://${PROXY_IP:?}:${PROXY_PORT:-19218}"
       PROXY_KEY: "${PROXY_KEY:?}"
       DISPATCHARR_IP: "${DISPATCHARR_IP:?}"
+      TV_KEY: "${TV_KEY:-}"
+      TV_IP: "${TV_IP:-}"
     ports:
       - "${PROXY_IP:?}:${PROXY_PORT:-19218}:8080"
     volumes:
       - ./state:/state
       - ./proxy.cjs:/app/proxy/proxy.cjs:ro
-      - ./sweet.js:/app/webos/sweet.js:ro
+      - ./sweet.js:/app/proxy/sweet.js:ro
+      - ./relay.cjs:/app/proxy/relay.cjs:ro
     command: ["node", "/app/proxy/proxy.cjs"]
 networks:
   default:

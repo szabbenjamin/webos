@@ -1,56 +1,19 @@
-// Independent device-code sessions for webOS and the private Dispatcharr proxy.
-function createSweetTV(localStorage, transport) {
-  'use strict';
+'use strict';
 
+// The only provider login belongs to the server.
+function createSweetTV(store, transport) {
   var key = 'sweetTV.session';
   // Match the device-code protocol used by the community Kodi client.
   var protocolVersion = '3.7.1';
-  var expired = 'A SWEET.TV-be újra be kell jelentkezni.';
+  var expired = 'A szerveren meg kell újítani a SWEET.TV-bejelentkezést.';
   var account;
   var refreshing;
   var guide;
   var pairing;
-  try { account = JSON.parse(localStorage.getItem(key)); } catch (ignore) {}
-
-  // The webOS app canvas is 1080p even on a UHD panel.
-  function panelSize() {
-    try {
-      var system = window.webOSSystem || window.PalmSystem;
-      var info = JSON.parse(system.deviceInfo);
-      if (info.screenWidth > 0 && info.screenHeight > 0) {
-        return { width: Number(info.screenWidth), height: Number(info.screenHeight), aspectRatio: 'AR_16_9' };
-      }
-    } catch (ignore) {}
-    return null;
-  }
-  var panel = !transport && panelSize();
+  try { account = JSON.parse(store.getItem(key)); } catch (ignore) {}
 
   function post(path, data, token) {
-    if (transport) return transport(path, data, token, '1;22;0;2;' + protocolVersion);
-    return new Promise(function (resolve, reject) {
-      var xhr = new XMLHttpRequest();
-      xhr.open('POST', 'https://api.sweet.tv/' + path + '.json');
-      xhr.timeout = 10000;
-      xhr.setRequestHeader('Content-Type', 'application/json');
-      xhr.setRequestHeader('Accept-Language', 'hu');
-      xhr.setRequestHeader('X-Device', '1;22;0;2;' + protocolVersion);
-      if (token) xhr.setRequestHeader('Authorization', 'Bearer ' + token);
-      xhr.onload = function () {
-        if (xhr.status === 401) return resolve({ status: 'NoAuth' });
-        if (xhr.status === 200) {
-          try { resolve(JSON.parse(xhr.responseText)); return; } catch (ignore) {}
-        }
-        var error = new Error('SWEET.TV – sikertelen kérés (' + xhr.status + ').');
-        error.transient = xhr.status >= 500;
-        reject(error);
-      };
-      xhr.onerror = xhr.ontimeout = function () {
-        var error = new Error('A SWEET.TV nem érhető el.');
-        error.transient = true;
-        reject(error);
-      };
-      xhr.send(JSON.stringify(data));
-    });
+    return transport(path, data, token, '1;22;0;2;' + protocolVersion);
   }
 
   function uuid() {
@@ -65,15 +28,15 @@ function createSweetTV(localStorage, transport) {
   function profile() {
     // Keep an installation ID across retries. The API also expects a MAC-shaped
     // device ID. Use a locally administered address, never the TV's network MAC.
-    var id = localStorage.getItem('sweetTV.device') || uuid();
-    localStorage.setItem('sweetTV.device', id);
+    var id = store.getItem('sweetTV.device') || uuid();
+    store.setItem('sweetTV.device', id);
     return { type: 'DT_AndroidTV', uuid: id, vendor: 'unknown',
       mac: '02:' + id.slice(-10).match(/../g).join(':'), sub_type: 'DST_Unknown',
       guid: '', system: '', advertisingId: id,
       system_info: { network_connection_type: 'NCT_Unknown', os_version: '23', total_memory: 2, hardware: '' },
       firmware: { versionCode: 1301, versionString: protocolVersion, modules: [] },
       application: { type: 'AT_SWEET_TV_Player' },
-      screen_info: panel || { width: 1920, height: 1080, aspectRatio: 'AR_16_9' },
+      screen_info: { width: 1920, height: 1080, aspectRatio: 'AR_16_9' },
       supported_drm: { widevineModular: true, widevineClassic: false, playReady: false, fairPlay: false, aes128: false }
     };
   }
@@ -82,7 +45,7 @@ function createSweetTV(localStorage, transport) {
     if (!result.access_token) throw new Error(expired);
     var next = { device: device, access: result.access_token, refresh: result.refresh_token || refresh,
       until: Date.now() + (Number(result.expires_in) || 3600) * 900 };
-    localStorage.setItem(key, JSON.stringify(next));
+    store.setItem(key, JSON.stringify(next));
     account = next;
     return next;
   }
@@ -130,7 +93,7 @@ function createSweetTV(localStorage, transport) {
 
   function clearSession() {
     cancel();
-    localStorage.removeItem(key);
+    store.removeItem(key);
     account = refreshing = guide = null;
   }
 
@@ -148,13 +111,7 @@ function createSweetTV(localStorage, transport) {
     if (!account) return Promise.reject(new Error(expired));
     if (refreshing) return refreshing;
     var old = account;
-    var screen = old.device.screen_info;
-    var changed = panel && (!screen || screen.width !== panel.width || screen.height !== panel.height);
-    var valid = !force && Date.now() < old.until;
-    if (valid && !changed) return Promise.resolve(old);
-    // Upgrade existing pairings through the normal token refresh, keeping the
-    // installation ID. A failed early refresh must not discard a valid login.
-    if (changed) old.device.screen_info = panel;
+    if (!force && Date.now() < old.until) return Promise.resolve(old);
     var request = post('AuthenticationService/Token', { device: old.device, refresh_token: old.refresh })
       .then(function (data) {
         if (old !== account) throw new Error(expired);
@@ -163,7 +120,7 @@ function createSweetTV(localStorage, transport) {
           // check the existing access token. A rejection there forces
           // another refresh immediately, bypassing this short backoff.
           if (!force) {
-            if (!valid) old.until = Date.now() + 30000;
+            old.until = Date.now() + 30000;
             return old;
           }
           if (!noAuth(data)) throw new Error('Nem sikerült megújítani a SWEET.TV-bejelentkezést.');
@@ -172,21 +129,12 @@ function createSweetTV(localStorage, transport) {
           throw new Error(expired);
         }
         return save(old.device, data, old.refresh);
-      }, function (error) {
-        if (valid && old === account) return old;
-        throw error;
       });
     refreshing = request;
     function clear() { if (refreshing === request) refreshing = null; }
     request.then(clear, clear);
     return request;
   }
-
-  // Programme updates normally renew a playing account. Keep the same
-  // deadline on the TV while browsing or watching a different source.
-  if (!transport) setInterval(function () {
-    if (account && Date.now() >= account.until) session().catch(function () {});
-  }, 60000);
 
   function tv(path, body) {
     function send(auth, retry) {
@@ -237,8 +185,8 @@ function createSweetTV(localStorage, transport) {
   }
 
   function catalogue(force, future) {
-    if (!force && guide && Date.now() < guide.until) return guide.request;
-    var next = { until: Date.now() + 60000 };
+    if (!force && guide && guide.future === future && Date.now() < guide.until) return guide.request;
+    var next = { future: future, until: Date.now() + 60000 };
     guide = next;
     next.request = getChannels(null, future).catch(function (error) {
       if (guide === next) guide = null;
@@ -259,26 +207,6 @@ function createSweetTV(localStorage, transport) {
     });
   }
 
-  function hls(media) {
-    // Never send the account's API headers to the CDN. A media playlist,
-    // CORS failure or slow master still gets normal native playback.
-    return new Promise(function (resolve) {
-      var xhr = new XMLHttpRequest();
-      xhr.open('GET', media.url);
-      xhr.timeout = 2500;
-      xhr.onload = function () {
-        if (xhr.status === 200) {
-          media.variants = rankedVariants(xhr.responseText, xhr.responseURL || media.url, panel)
-            .map(function (item) { return item.url; })
-            .filter(function (url, i, urls) { return urls.indexOf(url) === i; });
-        }
-        resolve(media);
-      };
-      xhr.onerror = xhr.ontimeout = function () { resolve(media); };
-      xhr.send();
-    });
-  }
-
   function open(id, programme) {
     var request = { channel_id: id, multistream: true };
     if (programme) {
@@ -294,17 +222,8 @@ function createSweetTV(localStorage, transport) {
       if (!host || !/^[a-z0-9.-]+(:\d+)?$/i.test(host) || !/^\//.test(stream.url)) {
         throw new Error('Érvénytelen SWEET.TV-adáscím.');
       }
-      var media = { url: 'https://' + host + stream.url };
-      if (data.scheme === 'HTTP_HLS' && !data.drm_type) return transport ? media : hls(media);
-      if (data.scheme === 'HTTP_DASH') {
-        media.dash = true;
-        if (!data.drm_type) return media;
-        if (data.drm_type === 'DRM_WIDEVINE' && /^https:\/\//i.test(data.license_server)) {
-          media.license = data.license_server;
-          return media;
-        }
-      }
-      throw new Error('Ezt a védett adást a SWEET.TV saját alkalmazásában lehet megnyitni.');
+      if (data.scheme === 'HTTP_HLS' && !data.drm_type) return { url: 'https://' + host + stream.url };
+      throw new Error('A szerver csak védelem nélküli HLS-adást tud lejátszani.');
     });
   }
 
@@ -314,7 +233,7 @@ function createSweetTV(localStorage, transport) {
 
 // The native webOS 4 player can stay on the first (480p) rendition even
 // with a high starting bitrate. Rank only explicit video variants.
-function rankedVariants(text, base, panel) {
+function rankedVariants(text, base) {
   var lines = text.split(/\r?\n/);
   var list = [];
   if (lines[0].trim() !== '#EXTM3U') return [];
@@ -326,18 +245,16 @@ function rankedVariants(text, base, panel) {
     var path = lines[i + 1].trim();
     if (!size || !rate || !path || path[0] === '#') return;
     var width = Number(size[1]), height = Number(size[2]);
-    if (!width || !height || !Number(rate[1]) || (panel && (width > panel.width || height > panel.height))) return;
+    if (!width || !height || !Number(rate[1])) return;
     try {
       var url = new URL(path, base);
       if (url.protocol !== 'https:' || url.username || url.password || url.href === base) return;
-      list.push({ url: url.href, info: line, pixels: width * height, bitrate: Number(rate[1]) });
+      list.push({ url: url.href, info: line, width, height, pixels: width * height, bitrate: Number(rate[1]) });
     } catch (ignore) {}
   });
   list.sort(function (a, b) { return b.pixels - a.pixels || b.bitrate - a.bitrate; });
   return list;
 }
 
-if (typeof module !== 'undefined' && module.exports) {
-  module.exports = createSweetTV;
-  module.exports.rankedVariants = rankedVariants;
-} else window.SweetTV = createSweetTV(window.localStorage);
+module.exports = createSweetTV;
+module.exports.rankedVariants = rankedVariants;

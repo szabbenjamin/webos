@@ -1,6 +1,6 @@
 // One row per station. Keep the provider ID for replay and every server
 // ID for existing recordings, even when two rows have the same name.
-function mergeChannels(rows, paired) {
+function mergeChannels(rows, relay) {
   'use strict';
   var aliases = {
     rtlklub: 'rtl', atvspirit: 'atvextra', 'ewtn/bonumtv': 'ewtn',
@@ -37,7 +37,7 @@ function mergeChannels(rows, paired) {
     if (/^sweet-\d+$/.test(row.tvg_id)) proxies.push(row);
     else add(row, row.id, ++number).servers.push(row);
   });
-  // The proxy's fixed order is stable across TV logins. Its numeric ID
+  // The proxy has its own fixed order. Its numeric ID
   // is needed by the DVR, its UUID by the live buffer worker.
   proxies.sort(function (a, b) { return a.channel_number - b.channel_number; });
   proxies.forEach(function (row) {
@@ -46,7 +46,7 @@ function mergeChannels(rows, paired) {
     channel.proxy = row;
     channel.servers.push(row);
   });
-  paired.forEach(function (row) {
+  relay.forEach(function (row) {
     var channel = byId[row.id] || add(row, row.id);
     channel.sweet = row.sweet;
     channel.replayDays = row.replayDays;

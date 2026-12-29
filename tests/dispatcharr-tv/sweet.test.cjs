@@ -1,4 +1,4 @@
-// Device login and media selection use simulated SWEET.TV responses. No subscription or TV needed.
+// Browser requests are restricted to the two local server APIs. No subscription or TV needed.
 'use strict';
 const assert = require('node:assert/strict');
 const { test, before, after } = require('node:test');
@@ -13,16 +13,16 @@ async function app(t, options = {}) {
   const page = await browser.newPage();
   t.after(() => page.close());
   page.setDefaultTimeout(5000);
-  const state = { page, recordings: options.recordings || [], calls: [], leases: [], errors: [], refreshes: 0 };
+  const state = { page, recordings: options.recordings || [], calls: [], leases: [], errors: [] };
   page.on('pageerror', e => state.errors.push(e.message));
   t.after(() => assert.deepEqual(state.errors, []));
   await page.clock.install();
   await page.addInitScript(opts => {
     if (opts.panel) window.PalmSystem = { deviceInfo: JSON.stringify(opts.panel) };
-    if (opts.signedIn && !localStorage.getItem('sweetTV.session')) localStorage.setItem('sweetTV.session', JSON.stringify({
-      access: 'first', refresh: 'private', device: { uuid: 'lg', screen_info: { width: 1920, height: 1080 } },
-      until: Date.now() + 600000
-    }));
+    if (opts.legacy) {
+      localStorage.setItem('sweetTV.session', JSON.stringify({ access: 'old', refresh: 'private' }));
+      localStorage.setItem('sweetTV.device', 'oldDevice');
+    }
     if (opts.last) localStorage.setItem('lastChannel', opts.last);
     if (opts.lastSweet) localStorage.setItem('lastSweetChannel', opts.lastSweet);
     const media = HTMLMediaElement.prototype;
@@ -38,87 +38,55 @@ async function app(t, options = {}) {
     }, true);
     media.load = function () {};
     media.play = function () { return Promise.resolve(); };
-    window.dashCalls = [];
-    navigator.requestMediaKeySystemAccess = () => Promise.reject(new Error('Unexpected real EME request'));
-    function MediaPlayer() {
-      return { create: () => ({
-        on() {}, initialize() {},
-        updateSettings(data) { window.dashSettings = data; },
-        setProtectionData(data) { dashCalls.push(data); },
-        attachSource(src) { dashCalls.push(src); },
-        reset() { dashCalls.push('reset'); }
-      }) };
-    }
-    MediaPlayer.events = { ERROR: 'error' };
-    window.dashjs = { MediaPlayer };
   }, options);
   await page.route('**/*', route => {
     const req = route.request();
     const url = new URL(req.url());
     const json = body => route.fulfill({ json: body });
-    if (url.hostname === 'cdn.test') {
-      state.cdnAuth = req.headers().authorization;
-      if (options.holdMaster) { state.masterRequest = route; return; }
-      if (!options.master) return route.abort();
-      return route.fulfill({ contentType: 'application/vnd.apple.mpegurl', body: options.master,
-        headers: { 'Access-Control-Allow-Origin': '*' } });
-    }
-    if (url.hostname === 'api.sweet.tv') {
-      const file = url.pathname;
-      state.calls.push({ file, data: req.postDataJSON(), token: req.headers().authorization });
-      const now = Math.floor(Date.now() / 1000);
-      switch (file) {
-        case '/SigninService/Start.json': return json({ result: 'OK', auth_code: '12345' });
-        case '/SigninService/GetStatus.json':
-          if (options.tempError && !state.failed) {
-            state.failed = true;
-            return route.fulfill({ status: 500, json: { code: 13 } });
-          }
-          return json({ result: 'COMPLETED', access_token: 'first', refresh_token: 'private' });
-        case '/SigninService/Logout.json': return json({ result: 'OK' });
-        case '/AuthenticationService/Token.json':
-          state.refreshes++;
-          if (options.rejectRefresh) return json({ status: 'NoAuth' });
-          return json({ access_token: 'second', refresh_token: 'rotated', expires_in: 3600 });
-        case '/TvService/GetChannels.json':
-          if (options.unavailable) return route.abort();
-          if (options.expired && req.headers().authorization === 'Bearer first') return json({ status: 'NoAuth' });
-          return json({ status: 'OK', list: [
-            { id: 8, name: 'RTL', available: true, catchup: !options.liveOnly, catchup_duration: 7,
-              fast_forward_disabled: !!options.noForward, epg: options.epg || [
-              { id: 47, time_start: now - 8 * 86400, time_stop: now - 8000, text: 'Expired', available: true },
-              { id: 48, time_start: now - 8000, time_stop: now - 4000, text: 'Restricted', available: false },
-              { id: 49, time_start: now - 4000, time_stop: now - 600, text: 'Earlier', available: true },
-              { id: 51, time_start: now - 600, time_stop: now + 60, text: 'Now', available: true },
-              { id: 52, time_start: now + 60, time_stop: now + 120, text: 'Next', available: true }
-            ] },
-            { id: 7, name: 'Not subscribed', available: false },
-            { id: 8, name: 'Repeated' },
-            { id: 9, name: 'TV2' },
-            { id: 11, name: 'Unavailable' }
-          ] });
-        case '/TvService/OpenStream.json': {
-          const id = req.postDataJSON().channel_id;
-          if (id === 11) return json({ result: 'NotAllowed' });
-          const reply = () => json({ result: 'OK',
-            http_stream: { host: { address: 'cdn.test' }, url: id === 8 ? '/stream/opaque' : '/b.mpd' },
-            ...(options.unknownDrm ? { scheme: 'HTTP_DASH', drm_type: 'UNSUPPORTED' }
-              : id === 8 || options.allHls ? { scheme: 'HTTP_HLS' } : { scheme: 'HTTP_DASH',
-              drm_type: 'DRM_WIDEVINE', license_server: 'https://license.test/provider' }) });
-          if (options.hold && id === 8) { state.reply = reply; return; }
-          return reply();
-        }
-      }
+    if (url.hostname !== 'tv.test') {
+      state.errors.push('Unexpected request to ' + url.hostname);
       return route.abort();
+    }
+    if (url.pathname.startsWith('/relay/')) {
+      assert.equal(req.headers().authorization, undefined);
+      const [, , action, channel, epg] = url.pathname.split('/');
+      const id = Number(channel);
+      if (action === 'open') {
+        state.calls.push({ data: { channel_id: id, epg_id: Number(epg) || undefined } });
+        if (id === 11 || options.unsupported) return route.fulfill({ status: 415 });
+        const reply = () => json({ id: streamId, url: options.badURL || (id === 8 ? '1.m3u8' : '2.m3u8'),
+          variants: options.master || [] });
+        if (options.hold && id === 8) { state.reply = reply; return; }
+        return reply();
+      }
+      if (options.unavailable) return route.abort();
+      const now = Math.floor(Date.now() / 1000);
+      const entries = guideEntries(options.epg || [
+        { id: 48, time_start: now - 8000, time_stop: now - 4000, text: 'Restricted', available: false },
+        { id: 49, time_start: now - 4000, time_stop: now - 600, text: 'Earlier', available: true },
+        { id: 51, time_start: now - 600, time_stop: now + 60, text: 'Now', available: true },
+        { id: 52, time_start: now + 60, time_stop: now + 120, text: 'Next', available: true }
+      ]);
+      if (options.liveOnly) entries.forEach(entry => { entry.replay = false; });
+      if (action === 'schedule') {
+        state.calls.push({ data: { channels: [id] } });
+        return json(entries);
+      }
+      if (action !== 'catalogue') return route.abort();
+      return json({ channels: [
+        { id: 'sweet-8', sweet: 8, name: 'RTL', replayDays: options.liveOnly ? 0 : 7, noForward: !!options.noForward },
+        { id: 'sweet-9', sweet: 9, name: 'TV2' },
+        { id: 'sweet-11', sweet: 11, name: 'Unavailable' }
+      ], entries });
     }
     if (url.pathname.startsWith('/api/') && options.offline) return route.abort();
     switch (url.pathname) {
       case '/index.html':
       case '/tv.css':
       case '/channels.js':
-      case '/sweet.js':
+      case '/relay.js':
       case '/tv.js': return route.fulfill({ path: root + url.pathname });
-      case '/config.js': return route.fulfill({ contentType: 'text/javascript', body: 'window.IPTV_CONFIG=' + JSON.stringify(options.config || {}) });
+      case '/config.js': return route.fulfill({ contentType: 'text/javascript', body: 'window.IPTV_CONFIG=' + JSON.stringify({ relay: options.relay ? '/relay' : '', ...options.config }) });
       case '/api/accounts/token/': return json({ access: 'dispatch' });
       case '/api/channels/channels/': return json(options.rows || [{ id: 8, name: 'Normal', uuid: 'original' }]);
       case '/api/channels/recordings/':
@@ -151,82 +119,42 @@ async function app(t, options = {}) {
 
 const panel = { screenWidth: 3840, screenHeight: 2160 };
 
-test('device code, merged list, now/next, HLS, Widevine and no DVR for device-only rows', async t => {
-  const s = await app(t, { panel });
-  const { page } = s;
-  await page.click('#account-tab');
-  await page.keyboard.press('Enter');
-  await page.waitForSelector('#sweet-code');
-  assert.equal(await page.textContent('#sweet-code'), '12345');
-  assert.deepEqual(s.calls[0].data.device.screen_info, { width: 3840, height: 2160, aspectRatio: 'AR_16_9' });
-  await page.clock.fastForward(3100);
-  await page.waitForSelector('#channels [data-channel="sweet-8"]');
-  await page.keyboard.press('ArrowDown');
-  await page.waitForSelector('#detail [data-program="52"]');
-  assert.deepEqual(await page.locator('#channels button').allTextContents(), ['1   Normal', '2   RTL', '3   TV2', '4   Unavailable']);
-  assert.match(await page.textContent('#detail'), /Now.*Next/);
-  assert.equal(await page.locator('#manual').count(), 0);
-  await page.keyboard.press('Enter');
-  await page.waitForFunction(() => video.firstElementChild?.src === 'https://cdn.test/stream/opaque');
-  assert.equal(await page.getAttribute('video source', 'type'), 'application/x-mpegURL');
-  assert.equal(await page.isVisible('#record'), false);
-  await page.evaluate(() => video.dispatchEvent(new Event('playing')));
-  assert.equal(await page.evaluate(() => localStorage.lastChannel), 'sweet-8');
-  await page.keyboard.press('PageUp');
-  await page.waitForFunction(() => dashCalls.length === 2);
-  assert.equal(await page.locator('video source').count(), 0);
-  assert.equal(await page.evaluate(() => dashSettings.streaming.abr.initialRepresentationRatio.video), 1);
-  assert.deepEqual(await page.evaluate(() => dashCalls), [
-    { 'com.widevine.alpha': { serverURL: 'https://license.test/provider' } }, 'https://cdn.test/b.mpd'
-  ]);
-  await page.evaluate(() => video.dispatchEvent(new Event('playing')));
-  await page.clock.fastForward(21000);
-  await page.keyboard.press('Escape');
-  assert.equal(await page.isVisible('.mini-player'), true);
-  await page.keyboard.press('4');
-  await page.waitForFunction(() => document.getElementById('message').textContent.includes('engedélyezte'));
-  assert.equal(await page.evaluate(() => dashCalls.at(-1)), 'reset');
-  assert.deepEqual(s.leases, []);
-  assert.equal(await page.evaluate(() => localStorage.lastChannel), 'sweet-9');
-  await page.click('#channels [data-channel="8"]');
-  await page.waitForFunction(() => document.getElementById('player-title').textContent.includes('Normal'));
-  assert.deepEqual(s.leases, ['original']);
-});
+function guideEntries(epg) {
+  return epg.map(e => ({ tvg_id: 'sweet-8', id: e.id, replay: e.available, title: e.text,
+    description: e.description, start_time: new Date(e.time_start * 1000).toISOString(),
+    end_time: new Date(e.time_stop * 1000).toISOString() }));
+}
 
+const streamId = 'c'.repeat(32);
+const source = '/relay/' + streamId + '/';
 const master = [
-  '#EXTM3U',
-  '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",DEFAULT=YES,URI="sound.m3u8"',
-  '#EXT-X-STREAM-INF:BANDWIDTH=1450000,RESOLUTION=854x480,AUDIO="audio"',
-  'sd.m3u8',
-  '#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=4200000,BANDWIDTH=6500000,CODECS="avc1.64002a,mp4a.40.2",RESOLUTION=1920x1080',
-  '../full.m3u8?signature=test%2B1',
-  '#EXT-X-STREAM-INF:BANDWIDTH=12000000,RESOLUTION=3840x2160',
-  'https://other.test/uhd.m3u8',
-  '#EXT-X-STREAM-INF:BANDWIDTH=5500000,AVERAGE-BANDWIDTH=5200000,RESOLUTION=1920x1080',
-  '/lighter.m3u8',
-  '#EXT-X-STREAM-INF:BANDWIDTH=22000000,RESOLUTION=1280x720',
-  'hd.m3u8',
-  '#EXT-X-STREAM-INF:BANDWIDTH=35000000,RESOLUTION=7680x4320',
-  '8k.m3u8',
-  '#EXT-X-STREAM-INF:BANDWIDTH=40000000,RESOLUTION=3840x2160',
-  'http://insecure.test/video',
-  '#EXT-X-STREAM-INF:BANDWIDTH=44000000,CODECS="mp4a.40.2"',
-  'audio-only.m3u8'
-].join('\r\n');
-const adaptive = 'https://cdn.test/stream/opaque';
-const fullHD = 'https://cdn.test/full.m3u8?signature=test%2B1';
-const uhd = 'https://other.test/uhd.m3u8';
+  { path: '3.m3u8', width: 3840, height: 2160 },
+  { path: '4.m3u8', width: 1920, height: 1080 },
+  { path: '5.m3u8', width: 1920, height: 1080 }
+];
+const adaptive = source + '1.m3u8';
+const second = source + '2.m3u8';
+const fullHD = source + '4.m3u8';
+const uhd = source + '3.m3u8';
 const currentSource = page => page.locator('video source').evaluate(source => source.src);
 
-test('paired UHD panel upgrades once, ranks HLS by pixels then peak bitrate and shows decoded size', async t => {
-  const s = await app(t, { signedIn: true, last: 'sweet-8', master, panel });
-  const { page } = s;
+test('server channels start without pairing, remove obsolete credentials and never renew them', async t => {
+  const { page, calls } = await app(t, { relay: true, legacy: true, last: 'sweet-8' });
+  assert.equal(await currentSource(page), adaptive);
+  assert.equal(await page.locator('#account-tab, #sweet-code').count(), 0);
+  assert.deepEqual(await page.evaluate(() => [localStorage.getItem('sweetTV.session'),
+    localStorage.getItem('sweetTV.device'), typeof window.SweetTV]), [null, null, 'undefined']);
+  await page.evaluate(() => video.dispatchEvent(new Event('playing')));
+  assert.equal(await page.evaluate(() => localStorage.lastChannel), 'sweet-8');
+  assert.equal(await page.getAttribute('video source', 'type'), 'application/x-mpegURL');
+  assert.equal(await page.isVisible('#record'), false);
+  await page.clock.fastForward(7200000);
+  assert.equal(calls.filter(c => c.data.channel_id).length, 1);
+});
+
+test('screen size and quality fallback use only local relay variants', async t => {
+  const { page } = await app(t, { relay: true, last: 'sweet-8', master, panel });
   assert.equal(await currentSource(page), uhd);
-  assert.equal(s.cdnAuth, undefined);
-  assert.equal(s.refreshes, 1);
-  const device = s.calls.find(c => c.file.endsWith('/Token.json')).data.device;
-  assert.equal(device.uuid, 'lg');
-  assert.deepEqual(device.screen_info, { width: 3840, height: 2160, aspectRatio: 'AR_16_9' });
   assert.equal(await page.textContent('#resolution'), '');
   await page.evaluate(() => {
     Object.defineProperties(video, {
@@ -249,24 +177,15 @@ test('paired UHD panel upgrades once, ranks HLS by pixels then peak bitrate and 
   assert.equal(await currentSource(page), fullHD);
   assert.equal(await page.textContent('#resolution'), '');
   await page.evaluate(() => video.firstElementChild.dispatchEvent(new Event('error')));
-  assert.equal(await currentSource(page), 'https://cdn.test/lighter.m3u8');
+  assert.equal(await currentSource(page), source + '5.m3u8');
   await page.reload();
   assert.equal(await currentSource(page), uhd);
-  assert.equal(s.refreshes, 1);
-});
-
-test('FHD screens skip UHD and a failed early UHD refresh keeps the current login usable', async t => {
-  const fhd = await app(t, { signedIn: true, last: 'sweet-8', master, panel: { screenWidth: 1920, screenHeight: 1080 } });
+  const fhd = await app(t, { relay: true, last: 'sweet-8', master, panel: { screenWidth: 1920, screenHeight: 1080 } });
   assert.equal(await currentSource(fhd.page), fullHD);
-  assert.equal(fhd.refreshes, 0);
-  const old = await app(t, { signedIn: true, last: 'sweet-8', panel, master, rejectRefresh: true });
-  assert.equal(await currentSource(old.page), uhd);
-  assert.equal(old.refreshes, 1);
-  assert.equal(old.calls.at(-1).token, 'Bearer first');
 });
 
 test('missing in-band audio or a startup timeout falls back to native HLS, with a bounded deadline', async t => {
-  const { page } = await app(t, { signedIn: true, last: 'sweet-8', panel, master });
+  const { page } = await app(t, { relay: true, last: 'sweet-8', panel, master });
   assert.equal(await currentSource(page), uhd);
   await page.evaluate(() => {
     Object.defineProperty(video, 'audioTracks', { value: [] });
@@ -284,7 +203,7 @@ test('missing in-band audio or a startup timeout falls back to native HLS, with 
 });
 
 test('replay survives a quality drop at the current offset and ignores pauses and seeks', async t => {
-  const { page, calls } = await app(t, { signedIn: true, last: 'sweet-8', panel, master });
+  const { page, calls } = await app(t, { relay: true, last: 'sweet-8', panel, master });
   assert.equal(await currentSource(page), uhd);
   await page.click('#restart');
   assert.equal(await currentSource(page), uhd);
@@ -314,32 +233,16 @@ test('replay survives a quality drop at the current offset and ignores pauses an
   assert.deepEqual(calls.filter(c => c.data.epg_id).map(c => c.data.epg_id), [51]);
 });
 
-test('unranked media and a slow master stay native and late results cannot change the tune', async t => {
-  const single = await app(t, { signedIn: true, last: 'sweet-8', master: '#EXTM3U\n#EXTINF:4,\nsegment.ts\n' });
-  assert.equal(await currentSource(single.page), adaptive);
-  const s = await app(t, { signedIn: true, last: 'sweet-8', holdMaster: true });
-  await s.page.waitForSelector('#restart');
-  assert.equal(await currentSource(s.page), adaptive);
-  await s.page.keyboard.press('PageUp');
-  await s.page.waitForFunction(() => dashCalls.length === 2);
-  await s.masterRequest.fulfill({ body: master });
-  assert.equal(await s.page.locator('video source').count(), 0);
-});
-
-test('leaving sign-in cancels polling and restores the original list', async t => {
-  const { page, calls } = await app(t);
-  await page.click('#account-tab');
-  await page.keyboard.press('Enter');
-  await page.waitForSelector('#sweet-code');
-  await page.keyboard.press('Escape');
-  await page.clock.fastForward(8000);
-  assert.deepEqual(calls.map(c => c.file), ['/SigninService/Start.json']);
-  assert.match(await page.textContent('#channels'), /Normal/);
-  assert.equal(await page.locator('#channels button').count(), 1);
+test('a provider URL in a relay response is never given to the browser or the decoder', async t => {
+  for (const badURL of ['https://cdn.test/foreign.m3u8', '//cdn.test/x', '../x.m3u8']) {
+    const { page } = await app(t, { relay: true, last: 'sweet-8', badURL });
+    await page.getByText('Érvénytelen szerveres lejátszási cím.').waitFor();
+    assert.equal(await page.locator('video source').count(), 0);
+  }
 });
 
 test('only eligible past and current programmes open replay and Live returns to the same channel', async t => {
-  const { page, calls, leases } = await app(t, { signedIn: true, noForward: true });
+  const { page, calls, leases } = await app(t, { relay: true, noForward: true });
   await page.keyboard.press('ArrowDown');
   await page.click('#history');
   await page.waitForSelector('[data-program="49"]');
@@ -360,7 +263,7 @@ test('only eligible past and current programmes open replay and Live returns to 
 });
 
 test('restart works from the player, and unavailable channels do not promise replay', async t => {
-  const { page, calls } = await app(t, { signedIn: true, last: 'sweet-8' });
+  const { page, calls } = await app(t, { relay: true, last: 'sweet-8' });
   await page.click('#restart');
   await page.waitForSelector('video source', { state: 'attached' });
   assert.equal(calls.at(-1).data.epg_id, 51);
@@ -384,7 +287,7 @@ test('restart works from the player, and unavailable channels do not promise rep
 });
 
 test('a failed archive source is reopened once for the same programme', async t => {
-  const { page, calls } = await app(t, { signedIn: true, last: 'sweet-8' });
+  const { page, calls } = await app(t, { relay: true, last: 'sweet-8' });
   await page.click('#restart');
   for (let i = 0; i < 2; i++) {
     await page.waitForSelector('video source', { state: 'attached' });
@@ -396,7 +299,7 @@ test('a failed archive source is reopened once for the same programme', async t 
 });
 
 test('rewinding past the live window opens the provider programme at the requested offset', async t => {
-  const { page, calls, leases } = await app(t, { signedIn: true, last: 'sweet-8' });
+  const { page, calls, leases } = await app(t, { relay: true, last: 'sweet-8' });
   await page.waitForSelector('#restart');
   await page.evaluate(() => {
     let end = 48;
@@ -420,75 +323,32 @@ test('rewinding past the live window opens the provider programme at the request
   assert.deepEqual(leases, []);
 });
 
-test('a provider 500 after confirmation retries the existing code and keeps a stable TV identity', async t => {
-  const { page, calls } = await app(t, { tempError: true });
-  await page.click('#account-tab');
-  await page.keyboard.press('Enter');
-  await page.waitForSelector('#sweet-code');
-  await page.click('#detail button');
-  await page.waitForSelector('#sweet-code');
-  const attempts = calls.filter(c => c.file.endsWith('/Start.json'));
-  assert.equal(attempts.length, 2);
-  assert.deepEqual(attempts[0].data.device, attempts[1].data.device);
-  assert.match(attempts[0].data.device.mac, /^02(:[0-9a-f]{2}){5}$/);
-  await page.clock.runFor(7000);
-  await page.waitForSelector('#channels [data-channel="sweet-8"]');
-  assert.deepEqual(calls.filter(c => c.file.endsWith('/GetStatus.json')).map(c => c.data.auth_code), ['12345', '12345']);
-});
-
-test('startup renews a rejected session, tunes the last SWEET channel even offline from Dispatcharr and allows logout', async t => {
-  const s = await app(t, { signedIn: true, last: 'sweet-8', offline: true, expired: true });
-  const { page } = s;
-  await page.waitForFunction(() => video.firstElementChild?.src === 'https://cdn.test/stream/opaque');
-  assert.equal(s.refreshes, 1);
-  assert.equal(s.calls.at(-1).token, 'Bearer second');
-  await page.keyboard.press('Escape');
-  await page.click('#account-tab');
-  await page.getByText('Kijelentkezés', { exact: true }).click();
-  assert.equal(await page.evaluate(() => localStorage.getItem('sweetTV.session')), null);
-  assert.equal(await page.evaluate(() => localStorage.getItem('lastChannel')), null);
-  assert.equal(await page.isVisible('#player'), false);
-});
-
-test('a running TV renews the pairing while idle without a live programme guide or a stream', async t => {
-  const s = await app(t, { signedIn: true });
-  const { page } = s;
-  await page.click('#account-tab');
-  await page.clock.fastForward(540000);
-  assert.equal(s.refreshes, 0);
-  await page.clock.fastForward(65000);
-  await page.waitForFunction(() => JSON.parse(localStorage.getItem('sweetTV.session')).access === 'second');
-  assert.equal(s.refreshes, 1);
-  assert.equal(s.calls.filter(c => c.file.endsWith('/OpenStream.json')).length, 0);
-  assert.deepEqual(s.leases, []);
-});
-
 test('late response to the previous tune cannot replace the new channel', async t => {
-  const s = await app(t, { signedIn: true, hold: true });
+  const s = await app(t, { relay: true, hold: true });
   const { page } = s;
   await page.click('#channels [data-channel="sweet-8"]');
   await page.keyboard.press('PageUp');
-  await page.waitForFunction(() => dashCalls.length === 2);
-  const previous = page.waitForResponse(r => r.url().endsWith('OpenStream.json'));
+  await page.waitForFunction(url => video.firstElementChild?.src === url, second);
+  const previous = page.waitForResponse(r => r.url().endsWith('/relay/open/8'));
   await s.reply();
   await (await previous).finished();
   await page.clock.fastForward(100);
   assert.equal(await page.evaluate(() => video.src), '');
-  assert.equal(await page.locator('video source').count(), 0);
+  assert.equal(await currentSource(page), second);
   assert.match(await page.textContent('#player-title'), /TV2/);
 });
 
 test('unsupported protection stays on the channel list and never starts the buffer', async t => {
-  const { page, leases } = await app(t, { signedIn: true, unknownDrm: true });
+  const { page, leases } = await app(t, { relay: true, unsupported: true });
   await page.click('#channels [data-channel="sweet-8"]');
-  await page.waitForFunction(() => document.getElementById('message').textContent.includes('védett'));
+  await page.waitForFunction(() => document.getElementById('message').textContent.includes('tévészerver'));
   assert.equal(await page.isVisible('#player'), false);
   assert.equal(await page.evaluate(() => video.src), '');
   assert.deepEqual(leases, []);
 });
 
 test('a failed native HLS source releases the player and cannot affect a subsequent tune', async t => {
-  const { page, leases } = await app(t, { signedIn: true, last: 'sweet-8' });
+  const { page, leases } = await app(t, { relay: true, last: 'sweet-8' });
   await page.waitForSelector('video source', { state: 'attached' });
   await page.evaluate(() => {
     window.failedSource = video.firstElementChild;
@@ -498,31 +358,30 @@ test('a failed native HLS source releases the player and cannot affect a subsequ
   assert.equal(await page.locator('video source').count(), 0);
   assert.match(await page.textContent('#message'), /SWEET.TV/);
   await page.keyboard.press('3');
-  await page.waitForFunction(() => dashCalls.length === 2);
+  await page.waitForFunction(url => video.firstElementChild?.src === url, second);
   await page.evaluate(() => failedSource.dispatchEvent(new Event('error')));
   assert.equal(await page.isVisible('#player'), true);
   assert.deepEqual(leases, []);
 });
 
-test('catalogue outage leaves Dispatcharr available without signing out', async t => {
-  const { page } = await app(t, { signedIn: true, unavailable: true });
-  await page.click('#account-tab');
-  await page.getByText('Újrapróbálás').waitFor();
-  await page.keyboard.press('Escape');
-  assert.equal(await page.evaluate(() => SweetTV.connected()), true);
-  assert.match(await page.textContent('#channels'), /Normal/);
+test('relay outage keeps the Dispatcharr buffer available without any provider connection', async t => {
+  const { page } = await app(t, { relay: true, unavailable: true, rows: mergedRows,
+    last: 'sweet-8', buffers: { first: { ready: true, url: buffer } } });
+  await page.waitForFunction(url => video.src === url, buffer);
+  assert.equal(await page.locator('#account-tab').count(), 0);
+  assert.match(await page.textContent('#channels'), /RTL/);
 });
 
-test('mini-player restores the right list and focus after opening account settings', async t => {
-  const { page } = await app(t, { signedIn: true, last: 'sweet-8' });
-  await page.waitForFunction(() => video.firstElementChild?.src === 'https://cdn.test/stream/opaque');
+test('mini-player restores the right list and focus after opening the guide', async t => {
+  const { page } = await app(t, { relay: true, last: 'sweet-8' });
+  await page.waitForFunction(url => video.firstElementChild?.src === url, adaptive);
   await page.keyboard.press('Escape');
-  await page.click('#account-tab');
+  await page.click('#guide-tab');
   await page.click('#video');
   await page.keyboard.press('Escape');
   assert.equal(await page.evaluate(() => document.activeElement.dataset.channel), 'sweet-8');
   await page.keyboard.press('PageUp');
-  await page.waitForFunction(() => dashCalls.length === 2);
+  await page.waitForFunction(url => video.firstElementChild?.src === url, second);
 });
 
 const mergedRows = [
@@ -556,7 +415,7 @@ test('one live row and one guide row use the linked channel for timed and one-to
   const now = Date.now();
   const guide = [{ id: 700, title: 'Guide item', tvg_id: 'sweet-8',
     start_time: new Date(now + 600000).toISOString(), end_time: new Date(now + 900000).toISOString() }];
-  const s = await app(t, { signedIn: true, rows: mergedRows, guide });
+  const s = await app(t, { relay: true, rows: mergedRows, guide });
   const { page } = s;
   assert.deepEqual(await page.locator('#channels button').allTextContents(), ['1   RTL', '3   TV2 HD', '4   Unavailable']);
   await page.click('#guide-tab');
@@ -584,14 +443,14 @@ test('one live row and one guide row use the linked channel for timed and one-to
 });
 
 test('a late native request falls back to the linked server buffer without a second channel', async t => {
-  const s = await app(t, { signedIn: true, hold: true, rows: mergedRows, last: 'sweet-8',
+  const s = await app(t, { relay: true, hold: true, rows: mergedRows, last: 'sweet-8',
     buffers: { first: { ready: true, url: buffer } } });
   const { page } = s;
   await page.waitForSelector('#restart');
   await page.clock.fastForward(8100);
   await page.waitForFunction(url => video.src === url, buffer);
   await page.evaluate(() => video.dispatchEvent(new Event('playing')));
-  const previous = page.waitForResponse(r => r.url().endsWith('OpenStream.json'));
+  const previous = page.waitForResponse(r => r.url().endsWith('/relay/open/8'));
   await s.reply();
   await (await previous).finished();
   await page.clock.fastForward(23000);
@@ -602,7 +461,7 @@ test('a late native request falls back to the linked server buffer without a sec
   assert.equal(await page.isVisible('#record'), true);
 });
 
-test('a proxy-only station has server rewind and a numeric DVR target even when the TV is unpaired', async t => {
+test('a proxy-only station has server rewind and a numeric DVR target even without the relay', async t => {
   const s = await app(t, { rows: mergedRows, buffers: { second: { ready: true, url: buffer } } });
   const { page } = s;
   await page.click('[data-channel="sweet-9"]');
@@ -625,12 +484,12 @@ test('a proxy-only station has server rewind and a numeric DVR target even when 
   assert.equal(s.leases[0], 'second');
 });
 
-test('paired TV2 plays immediately while its buffer waits for RTL to release the single slot', async t => {
-  const s = await pairedLive(t, { allHls: true, holdRelease: true,
+test('Relayed TV2 plays immediately while its buffer waits for RTL to release the single slot', async t => {
+  const s = await relayLive(t, { holdRelease: true,
     buffers: { second: { ready: true, url: buffer } } });
   const { page, leases } = s;
   await page.keyboard.press('PageUp');
-  await page.waitForFunction(() => video.firstElementChild?.src === 'https://cdn.test/b.mpd');
+  await page.waitForFunction(url => video.firstElementChild?.src === url, second);
   await page.evaluate(() => {
     bufferReady(0, 48);
     video.play();
@@ -647,18 +506,18 @@ test('paired TV2 plays immediately while its buffer waits for RTL to release the
   await (await released).finished();
   await page.clock.fastForward(4000);
   assert.deepEqual(leases, ['first', null]);
-  assert.equal(await currentSource(page), 'https://cdn.test/b.mpd');
+  assert.equal(await currentSource(page), second);
   await page.clock.fastForward(3000);
   await page.waitForFunction(url => video.src === url, buffer);
   assert.deepEqual(leases, ['first', null, 'second']);
 });
 
 test('rewind during the proxy handover uses the TV immediately and leaves the new buffer scheduled', async t => {
-  const { page, leases } = await pairedLive(t, { allHls: true });
+  const { page, leases } = await relayLive(t, { allHls: true });
   const released = page.waitForResponse(r => r.request().method() === 'PUT' && r.request().postDataJSON().tvs.lg.uuid === null);
   await page.keyboard.press('PageUp');
   await (await released).finished();
-  await page.waitForFunction(() => video.firstElementChild?.src === 'https://cdn.test/b.mpd');
+  await page.waitForFunction(url => video.firstElementChild?.src === url, second);
   await page.evaluate(() => {
     bufferReady(0, 48);
     video.play();
@@ -694,7 +553,7 @@ test('server-only TV2 starts after RTL releases the single slot', async t => {
   assert.match(await page.textContent('#player-title'), /TV2/);
 });
 
-test('rapid unpaired switches cancel a pending buffer and keep the original channel usable', async t => {
+test('rapid Dispatcharr switches cancel a pending buffer and keep the original channel usable', async t => {
   const { page, leases } = await app(t, { rows: mergedRows, buffers: {
     first: { ready: true, url: buffer }, second: { ready: true, url: buffer }
   } });
@@ -706,7 +565,7 @@ test('rapid unpaired switches cancel a pending buffer and keep the original chan
   await (await released).finished();
   await page.clock.fastForward(3000);
   assert.deepEqual(leases, ['first', null]);
-  assert.match(await page.textContent('#position'), /SWEET.TV-fiók/);
+  assert.equal(await page.textContent('#position'), 'Betöltés…');
   // Both mock URLs are identical. Wait for the retune before observing
   // the next PUT, otherwise the retune itself can look like a heartbeat.
   const resumed = page.waitForResponse(r => r.request().method() === 'PUT' && r.request().postDataJSON().tvs.lg.uuid === 'first');
@@ -725,7 +584,7 @@ test('old and proxy recording IDs share badges and cannot create a duplicate', a
   const now = Date.now();
   const recordings = [{ id: 88, channel: 15, start_time: new Date(now - 10000), end_time: new Date(now + 50000),
     custom_properties: { program: { id: 4051 }, status: 'recording', file_url: '/api/channels/recordings/88/hls/index.m3u8' } }];
-  const { page } = await app(t, { rows: mergedRows, signedIn: true, last: '22', recordings });
+  const { page } = await app(t, { rows: mergedRows, relay: true, last: '22', recordings });
   await page.waitForSelector('#restart');
   await page.waitForSelector('#recording-start');
   assert.match(await page.textContent('#player-title'), /1\s+RTL/);
@@ -737,7 +596,7 @@ test('old and proxy recording IDs share badges and cannot create a duplicate', a
 });
 
 test('the preview overlaps the lower part of the guide and the focused row scrolls above it', async t => {
-  const { page } = await app(t, { signedIn: true, rows: mergedRows, last: 'sweet-8' });
+  const { page } = await app(t, { relay: true, rows: mergedRows, last: 'sweet-8' });
   await page.waitForSelector('#restart');
   await page.keyboard.press('Escape');
   await page.waitForSelector('#manual');
@@ -751,7 +610,7 @@ test('the preview overlaps the lower part of the guide and the focused row scrol
 });
 
 test('live-only native HLS switches to the registered rolling buffer and releases it on exit', async t => {
-  const { page, leases } = await app(t, { signedIn: true, rows: mergedRows, liveOnly: true, last: 'sweet-8',
+  const { page, leases } = await app(t, { relay: true, rows: mergedRows, liveOnly: true, last: 'sweet-8',
     buffers: { first: { ready: true, url: buffer } } });
   await page.waitForSelector('video source', { state: 'attached' });
   await page.evaluate(() => video.dispatchEvent(new Event('playing')));
@@ -767,8 +626,8 @@ test('live-only native HLS switches to the registered rolling buffer and release
 
 // Independent clocks, as on webOS. Loading the server playlist discards
 // the short native seek range until the new decoder reports metadata.
-async function pairedLive(t, options) {
-  const state = await app(t, { signedIn: true, rows: mergedRows, last: 'sweet-8', ...options });
+async function relayLive(t, options) {
+  const state = await app(t, { relay: true, rows: mergedRows, last: 'sweet-8', ...options });
   const { page } = state;
   await page.waitForSelector('#restart');
   await page.waitForSelector('video source', { state: 'attached' });
@@ -797,9 +656,9 @@ async function pairedLive(t, options) {
   return state;
 }
 
-test('paired catch-up channels accumulate rewinds across the native window and a programme boundary', async t => {
+test('Relayed catch-up channels accumulate rewinds across the native window and a programme boundary', async t => {
   const buffers = {};
-  const { page, calls, leases } = await pairedLive(t, { buffers, master, panel: { screenWidth: 1920, screenHeight: 1080 } });
+  const { page, calls, leases } = await relayLive(t, { buffers, master, panel: { screenWidth: 1920, screenHeight: 1080 } });
   assert.equal(await currentSource(page), fullHD);
   await page.clock.fastForward(65000);
   await page.waitForFunction(() => document.getElementById('programme-title').textContent === 'Next');
@@ -838,7 +697,7 @@ function playerGuide() {
 }
 
 test('the buffered programme follows the frame through pause and playback, while REC targets live', async t => {
-  const { page } = await pairedLive(t, { epg: playerGuide(), buffers: { first: { ready: true, url: buffer } } });
+  const { page } = await relayLive(t, { epg: playerGuide(), buffers: { first: { ready: true, url: buffer } } });
   const start = await page.textContent('#programme-start');
   await page.keyboard.press('ArrowLeft');
   await page.waitForFunction(url => video.src === url, buffer);
@@ -875,7 +734,7 @@ test('the buffered programme follows the frame through pause and playback, while
 });
 
 test('native rewind updates the programme and Restart opens the viewed show', async t => {
-  const { page, calls } = await pairedLive(t, { epg: playerGuide(), refused: { first: 'busy' } });
+  const { page, calls } = await relayLive(t, { epg: playerGuide(), refused: { first: 'busy' } });
   await page.keyboard.press('ArrowLeft');
   await page.waitForFunction(() => video.currentTime < 11);
   assert.equal(await page.textContent('#programme-title'), 'Earlier');
@@ -886,12 +745,11 @@ test('native rewind updates the programme and Restart opens the viewed show', as
 
 test('a deeper rewind loads older schedule data once, including shows without replay', async t => {
   const epg = playerGuide();
-  const { page } = await pairedLive(t, { epg: epg.slice(1), buffers: { first: { ready: true, url: buffer } } });
+  const { page } = await relayLive(t, { epg: epg.slice(1), buffers: { first: { ready: true, url: buffer } } });
   let requests = 0;
-  await page.route('**/TvService/GetChannels.json', route => {
-    assert.deepEqual(route.request().postDataJSON().channels, [8]);
+  await page.route('**/relay/schedule/8', route => {
     requests++;
-    return route.fulfill({ json: { status: 'OK', list: [{ id: 8, name: 'RTL', epg }] } });
+    return route.fulfill({ json: guideEntries(epg) });
   });
   await page.keyboard.press('ArrowLeft');
   await page.waitForFunction(url => video.src === url, buffer);
@@ -942,7 +800,7 @@ test('a late older Dispatcharr guide cannot replace live and remains available o
 });
 
 test('three remote presses, a long pause and a rewind to the oldest LG frame stay on one buffer', async t => {
-  const { page, calls } = await pairedLive(t, { buffers: { first: { ready: true, url: buffer } } });
+  const { page, calls } = await relayLive(t, { buffers: { first: { ready: true, url: buffer } } });
   await page.evaluate(() => {
     for (let i = 0; i < 3; i++) document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 37 }));
   });
@@ -973,7 +831,7 @@ test('three remote presses, a long pause and a rewind to the oldest LG frame sta
 });
 
 test('three rapid rewinds from live on an existing LG buffer seek 90 seconds without reloading', async t => {
-  const { page, calls } = await pairedLive(t, { buffers: { first: { ready: true, url: buffer } } });
+  const { page, calls } = await relayLive(t, { buffers: { first: { ready: true, url: buffer } } });
   await page.keyboard.press('ArrowLeft');
   await page.waitForFunction(url => video.src === url, buffer);
   const reloads = await page.evaluate(() => {
@@ -1001,7 +859,7 @@ test('three rapid rewinds from live on an existing LG buffer seek 90 seconds wit
 });
 
 test('pause on a replay-restricted channel holds the frame, resumes in Dispatcharr and Live unpauses', async t => {
-  const { page, leases, calls } = await pairedLive(t, { noForward: true, rows: mergedRows.slice(2),
+  const { page, leases, calls } = await relayLive(t, { noForward: true, rows: mergedRows.slice(2),
     buffers: { proxy: { ready: true, url: buffer } } });
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => document.getElementById('position').textContent.startsWith('Puffer · Szünet'));
@@ -1034,20 +892,18 @@ test('pause on a replay-restricted channel holds the frame, resumes in Dispatcha
   assert.equal(leases.at(-1), null);
 });
 
-test('a failed replacement buffers the paired feed on its own UUID and keeps the original timer ID', async t => {
+test('a legacy replacement is ignored and the relay buffers its feed on its own UUID and keeps the original timer ID', async t => {
   const rows = [{ ...mergedRows[0], streams: [77, 41, 1] }, ...mergedRows.slice(1)];
   const direct = 'https://test.invalid/replacement.m3u8';
   const { page, leases, recordings } = await app(t, {
-    signedIn: true, last: '8', rows, config: { directStreams: { 77: direct } },
+    relay: true, last: '8', rows, config: { directStreams: { 77: direct } },
     buffers: { proxy: { ready: true, url: buffer } }
   });
-  await page.waitForFunction(url => video.src === url, direct);
-  await page.clock.fastForward(8200);
   await page.waitForSelector('video source', { state: 'attached' });
   await page.evaluate(() => video.dispatchEvent(new Event('playing')));
   await page.keyboard.press('ArrowLeft');
   await page.waitForFunction(url => video.src === url, buffer);
-  assert.deepEqual(leases, ['first', null, 'proxy']);
+  assert.deepEqual(leases, ['proxy']);
   await page.click('#record');
   await page.click('#confirm');
   await page.waitForSelector('#modal', { state: 'hidden' });
@@ -1056,7 +912,7 @@ test('a failed replacement buffers the paired feed on its own UUID and keeps the
 
 test('a refused Dispatcharr buffer still rewinds within the native window and can be retried', async t => {
   const buffers = {};
-  const { page, calls } = await pairedLive(t, { buffers, refused: { first: 'low disk space' } });
+  const { page, calls } = await relayLive(t, { buffers, refused: { first: 'low disk space' } });
   await page.keyboard.press('ArrowLeft');
   await page.waitForFunction(() => document.getElementById('position').textContent.includes('nem érhető el'));
   const fallback = await page.evaluate(() => video.currentTime);
@@ -1070,7 +926,7 @@ test('a refused Dispatcharr buffer still rewinds within the native window and ca
 
 test('a short server buffer never replaces a longer rewindable native window', async t => {
   const options = { buffers: { first: { ready: true, url: buffer } }, manifest: playlist(2) };
-  const { page, calls } = await pairedLive(t, options);
+  const { page, calls } = await relayLive(t, options);
   await page.keyboard.press('ArrowLeft');
   await page.waitForFunction(() => document.getElementById('position').textContent.includes('épül'));
   assert.ok(Math.abs((await page.evaluate(() => video.currentTime)) - 10) < 1);
@@ -1088,7 +944,7 @@ test('a short server buffer never replaces a longer rewindable native window', a
 
 test('the LG reserves three live segments, so a 52s playlist cannot replace a 48s native rewind', async t => {
   const manifest = playlist(13).replace('#EXTM3U', '#EXTM3U\n#EXT-X-TARGETDURATION:4');
-  const { page } = await pairedLive(t, { buffers: { first: { ready: true, url: buffer } }, manifest });
+  const { page } = await relayLive(t, { buffers: { first: { ready: true, url: buffer } }, manifest });
   await page.evaluate(() => { video.currentTime = 20; });
   await page.keyboard.press('ArrowLeft');
   await page.waitForFunction(() => video.currentTime === 0 || !video.firstElementChild);
@@ -1097,7 +953,7 @@ test('the LG reserves three live segments, so a 52s playlist cannot replace a 48
 });
 
 test('another rewind cannot push playback ahead when the rolling TV range passes the frame', async t => {
-  const { page } = await pairedLive(t, { buffers: { first: { ready: true, url: buffer } }, manifest: playlist(2) });
+  const { page } = await relayLive(t, { buffers: { first: { ready: true, url: buffer } }, manifest: playlist(2) });
   await page.evaluate(() => {
     video.seekable = { length: 1, start: () => 24, end: () => 72 };
     video.currentTime = 22.137;
@@ -1113,7 +969,7 @@ test('another rewind cannot push playback ahead when the rolling TV range passes
 });
 
 test('a different scheduled proxy channel takes the background slot while the native picture stays usable', async t => {
-  const { page, leases, recordings } = await pairedLive(t, { buffers: { first: { ready: true, url: buffer } } });
+  const { page, leases, recordings } = await relayLive(t, { buffers: { first: { ready: true, url: buffer } } });
   const now = await page.evaluate(() => Date.now());
   const timer = { id: 100, channel: 8, start_time: new Date(now + 10000).toISOString(),
     end_time: new Date(now + 65000).toISOString(), custom_properties: { status: 'scheduled' } };
@@ -1142,7 +998,7 @@ test('a different scheduled proxy channel takes the background slot while the na
 
 test('paused webOS buffer updates without media events and a restarted worker retains pause', async t => {
   const buffers = { first: { ready: true, url: buffer } };
-  const { page } = await pairedLive(t, { buffers });
+  const { page } = await relayLive(t, { buffers });
   await page.keyboard.press('ArrowLeft');
   await page.waitForFunction(url => video.src === url, buffer);
   await page.evaluate(() => bufferReady(0, 120));
@@ -1167,7 +1023,7 @@ test('paused webOS buffer updates without media events and a restarted worker re
 
 test('a long-running worker without media uses the LG window on the first reply and retries on the next press', async t => {
   const buffers = { first: { ready: false, started_at: Date.now() / 1000 - 2765 } };
-  const { page, leases, calls } = await pairedLive(t, { buffers });
+  const { page, leases, calls } = await relayLive(t, { buffers });
   await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 1000)));
   const poll = page.waitForResponse('**/lg_dispatcharr_timeshift/');
   await page.keyboard.press('ArrowLeft');
@@ -1188,7 +1044,7 @@ test('resume after server recovery uses timestamped Dispatcharr segments beyond 
   // Dispatcharr places a time tag between the duration and each segment.
   const manifest = '#EXTM3U\n#EXT-X-TARGETDURATION:4\n' + Array.from({ length: 36 }, (_, i) =>
     '#EXTINF:4.000000,\n#EXT-X-PROGRAM-DATE-TIME:' + new Date(i * 4000).toISOString() + '\nseg_' + i + '.ts\n').join('');
-  const { page, calls } = await pairedLive(t, { buffers: { first: worker }, manifest });
+  const { page, calls } = await relayLive(t, { buffers: { first: worker }, manifest });
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => document.getElementById('position').textContent.includes('Csak a tévé'));
   await page.clock.fastForward(90000);
@@ -1205,7 +1061,7 @@ test('resume after server recovery uses timestamped Dispatcharr segments beyond 
 
 test('a delayed reply cannot take over after a short native fallback and retry uses the recovered buffer', async t => {
   const buffers = {};
-  const { page } = await pairedLive(t, { buffers });
+  const { page } = await relayLive(t, { buffers });
   const first = page.waitForResponse('**/lg_dispatcharr_timeshift/');
   await page.keyboard.press('ArrowLeft');
   await first;
@@ -1231,7 +1087,7 @@ test('a delayed reply cannot take over after a short native fallback and retry u
 });
 
 test('a held pause gets a short native resume deadline even when a playlist request stalls', async t => {
-  const { page } = await pairedLive(t, { buffers: { first: { ready: true, url: buffer } }, holdPlaylist: true });
+  const { page } = await relayLive(t, { buffers: { first: { ready: true, url: buffer } }, holdPlaylist: true });
   const pending = page.waitForRequest('**/index.m3u8');
   await page.keyboard.press('Enter');
   await pending;
@@ -1245,7 +1101,7 @@ test('a held pause gets a short native resume deadline even when a playlist requ
 });
 
 test('without any native range a delayed worker still gets the full startup deadline', async t => {
-  const { page } = await pairedLive(t, { holdState: true });
+  const { page } = await relayLive(t, { holdState: true });
   await page.evaluate(() => { video.seekable = { length: 0 }; });
   await page.keyboard.press('ArrowLeft');
   await page.clock.fastForward(39000);
@@ -1255,7 +1111,7 @@ test('without any native range a delayed worker still gets the full startup dead
 });
 
 test('a playlist with no complete segment times out without discarding the paused frame', async t => {
-  const { page } = await pairedLive(t, { buffers: { first: { ready: true, url: buffer } }, manifest: '#EXTM3U\n#EXTINF:4,\n' });
+  const { page } = await relayLive(t, { buffers: { first: { ready: true, url: buffer } }, manifest: '#EXTM3U\n#EXTINF:4,\n' });
   const checked = page.waitForResponse('**/index.m3u8');
   await page.keyboard.press('Enter');
   await checked;
@@ -1268,7 +1124,7 @@ test('a playlist with no complete segment times out without discarding the pause
 test('a delayed worker or playlist cannot take over after Live or a retune', async t => {
   for (const holdState of [true, false]) {
     const buffers = { first: { ready: true, url: buffer } };
-    const s = await pairedLive(t, { buffers, holdState, holdPlaylist: !holdState });
+    const s = await relayLive(t, { buffers, holdState, holdPlaylist: !holdState });
     const { page } = s;
     const pattern = holdState ? '**/lg_dispatcharr_timeshift/' : '**/index.m3u8';
     const pending = page.waitForRequest(pattern);
@@ -1291,7 +1147,7 @@ test('a failed recording offers the authorized replay for its time slot, never l
   const now = Date.now();
   const recordings = [{ id: 76, channel: 15, start_time: new Date(now - 3000000), end_time: new Date(now - 1500000),
     custom_properties: { status: 'interrupted', file_url: '/recordings/76/file/', bytes_written: 0 } }];
-  const { page, calls } = await app(t, { rows: mergedRows, signedIn: true, recordings });
+  const { page, calls } = await app(t, { rows: mergedRows, relay: true, recordings });
   await page.click('#dvr-tab');
   const failed = page.locator('[data-recording="76"]');
   assert.match(await failed.textContent(), /Sikertelen.*Visszanézés/);
@@ -1300,25 +1156,23 @@ test('a failed recording offers the authorized replay for its time slot, never l
   assert.equal(calls.at(-1).data.epg_id, 49);
 });
 
-test('a numeric last station can still resume on the paired TV during a server outage', async t => {
-  const { page } = await app(t, { signedIn: true, last: '22', lastSweet: 'sweet-8', offline: true });
+test('numeric last station resumes through the relay when Dispatcharr is down', async t => {
+  const { page } = await app(t, { relay: true, last: '22', lastSweet: 'sweet-8', offline: true });
   await page.waitForSelector('video source', { state: 'attached' });
   assert.match(await page.textContent('#player-title'), /RTL/);
   assert.equal(await page.isVisible('#record'), false);
 });
 
-test('both direct paths can fail and leave the linked server buffer as a final source', async t => {
+test('failed relay playback falls back to Dispatcharr and ignores configured external URLs', async t => {
   const direct = 'https://test.invalid/local.m3u8';
   const { page, leases } = await app(t, {
-    signedIn: true, last: '8', rows: mergedRows, config: { directStreams: { 41: direct } },
+    relay: true, last: '8', rows: mergedRows, config: { directStreams: { 41: direct } },
     buffers: { first: { ready: true, url: buffer } }
   });
-  await page.waitForFunction(url => video.src === url, direct);
-  await page.clock.fastForward(8200);
   await page.waitForSelector('video source', { state: 'attached' });
   await page.evaluate(() => video.firstElementChild.dispatchEvent(new Event('error')));
   await page.waitForFunction(url => video.src === url, buffer);
-  assert.deepEqual(leases, ['first', null, 'first']);
+  assert.deepEqual(leases, ['first']);
   assert.match(await page.textContent('#player-title'), /1\s+RTL/);
 });
 
@@ -1326,7 +1180,7 @@ test('an active recording without a playlist offers the same programme after the
   const now = Date.now();
   const recordings = [{ id: 88, channel: 15, start_time: new Date(now - 10000), end_time: new Date(now + 50000),
     custom_properties: { status: 'recording', file_url: '/api/channels/recordings/88/hls/index.m3u8' } }];
-  const { page, calls } = await app(t, { signedIn: true, rows: mergedRows, recordings, last: '8' });
+  const { page, calls } = await app(t, { relay: true, rows: mergedRows, recordings, last: '8' });
   await page.waitForSelector('#restart');
   await page.evaluate(() => video.dispatchEvent(new Event('playing')));
   const response = page.waitForResponse('**/recordings/88/hls/index.m3u8');

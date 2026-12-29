@@ -31,16 +31,20 @@ async function live(t, { streams = [99, 1], url = primary, noPlaylist = false, r
     media.play = function () { return Promise.resolve(); };
   });
   const leases = [];
-  const config = { playlist: noPlaylist ? undefined : '/playlist', directStreams: { 99: url } };
+  const unexpected = [];
+  t.after(() => assert.deepEqual(unexpected, []));
+  const config = { channelOrder: [10, 20], playlist: noPlaylist ? undefined : '/playlist', directStreams: { 99: url } };
   await page.route('**/*', route => {
     const req = route.request();
-    const file = new URL(req.url()).pathname;
+    const parsed = new URL(req.url());
+    const file = parsed.pathname;
+    if (parsed.hostname !== 'tv.test' || file === '/playlist') unexpected.push(req.url());
     const json = body => route.fulfill({ json: body });
     switch (file) {
       case '/index.html':
       case '/tv.css':
       case '/channels.js':
-      case '/sweet.js':
+      case '/relay.js':
       case '/tv.js': return route.fulfill({ path: root + file });
       case '/config.js': return route.fulfill({ contentType: 'text/javascript',
         body: 'window.IPTV_CONFIG=' + JSON.stringify(config) });
@@ -70,51 +74,34 @@ async function start(page, src) {
   await page.evaluate(() => video.dispatchEvent(new Event('playing')));
 }
 
-test('preferred stream starts directly even without the source M3U and preserves import order', async t => {
-  const { page, leases } = await live(t, { noPlaylist: true });
-  assert.match(await page.textContent('[data-channel="10"]'), /^1\s+First/);
-  assert.equal(await page.evaluate(() => localStorage.lastChannel), undefined);
-  await start(page, primary);
-  await page.clock.fastForward(25000);
-  assert.equal(await page.evaluate(() => localStorage.lastChannel), '10');
-  assert.equal(await page.isVisible('#player'), true);
-  assert.equal(leases[0], 'a');
-});
-
-test('a configured replacement takes precedence over the stale playlist', async t => {
-  const { page } = await live(t);
-  await start(page, primary);
-  assert.equal(await page.evaluate(() => localStorage.lastChannel), '10');
-});
-
-test('single imported stream keeps its fast direct start', async t => {
-  const { page } = await live(t, { streams: [1] });
-  await start(page, imported);
-});
-
-test('reordered sources and invalid links stay on the Dispatcharr buffer', async t => {
-  for (const options of [{ streams: [1, 99] }, { url: 'file:///bad.m3u8' }]) {
-    const { page } = await live(t, { ...options, ready: true });
+test('only Dispatcharr serves live media, including old preferred and imported streams', async t => {
+  for (const options of [{}, { streams: [1] }, { noPlaylist: true }, { streams: [1, 99] }]) {
+    const { page, leases } = await live(t, { ...options, ready: true });
+    assert.match(await page.textContent('[data-channel="10"]'), /^1\s+First/);
+    assert.equal(await page.evaluate(() => localStorage.lastChannel), undefined);
     await start(page, buffer);
+    await page.clock.fastForward(25000);
     assert.equal(await page.evaluate(() => localStorage.lastChannel), '10');
+    assert.equal(await page.isVisible('#player'), true);
+    assert.equal(leases[0], 'a');
   }
 });
 
-test('a stalled direct start switches to a ready buffer and cancels the startup deadline', async t => {
-  const { page } = await live(t, { ready: true });
-  assert.equal(await page.evaluate(() => video.src), primary);
-  await page.clock.fastForward(8500);
-  assert.equal(await page.isVisible('#transport'), true);
-  await start(page, buffer);
-  await page.clock.fastForward(25000);
-  assert.equal(await page.isVisible('#player'), true);
-  assert.equal(await page.textContent('#message'), '');
+test('a stalled server never opens a configured external link', async t => {
+  const { page, leases } = await live(t);
+  await page.clock.fastForward(1800);
+  assert.equal(await page.evaluate(() => video.src), '');
+  await page.clock.fastForward(21000);
+  assert.equal(await page.isVisible('#player'), false);
+  await page.waitForFunction(() => document.getElementById('message').textContent.includes('Nem indult'));
+  assert.equal(leases[0], 'a');
 });
 
 test('no frames after tuning releases the buffer and leaves the last working channel intact', async t => {
   for (const ready of [true, false]) {
     const { page, leases } = await live(t, { ready });
-    await start(page, primary);
+    if (ready) await start(page, buffer);
+    else await page.evaluate(() => localStorage.setItem('lastChannel', '10'));
     const tuning = page.waitForResponse(response => {
       const req = response.request();
       return req.method() === 'PUT' && req.postDataJSON().tvs.lg.uuid === 'b';
@@ -135,6 +122,7 @@ test('no frames after tuning releases the buffer and leaves the last working cha
 test('switching away from a loading channel cannot close the next channel', async t => {
   const { page } = await live(t, { ready: true });
   await page.keyboard.press('PageUp');
+  await page.waitForFunction(() => document.getElementById('player-title').textContent.includes('Second'));
   await start(page, buffer);
   await page.clock.fastForward(25000);
   assert.equal(await page.evaluate(() => localStorage.lastChannel), '20');

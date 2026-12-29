@@ -5,6 +5,16 @@ recording through Dispatcharr's HLS playlist and a finished recording
 through its file endpoint. **OK / Enter** pauses or resumes playback.
 **◀ / ▶** moves by 30 seconds. **Vissza** closes the recording.
 
+## Server-only playback in 1.7.0
+
+All recording requests and files stay on Dispatcharr. Existing timers,
+files and aliases keep their IDs. The LG can use **Felvételek → Sikertelen
+felvétel · Visszanézés keresése** for a missing recording when permitted
+by the [server relay](iptv-proxy.md). This plays the archive and leaves
+the failed timer unchanged. The LG no longer needs a provider login.
+The older player notes below refer to the relay's short HLS window
+where they previously referred to direct playback.
+
 ## Scheduling from the combined list in 1.6.0
 
 On live TV, **Felvétel** opens the confirmation dialog. **REC** (webOS
@@ -80,16 +90,17 @@ recording again after **Vissza** starts a new session.
 
 ## Build and test
 
-Copy `tools/dispatcharr-tv/webos` to a private staging directory. Add a
-`config.js` defining `window.IPTV_CONFIG` with `base` (the Dispatcharr URL),
-`username`, `password` and optionally `playlist` (the source M3U URL for
-channel order and direct HLS startup). The live rewind feature also needs
-the matching server-side buffer worker. From 1.4.0, use
-[`package-webos.sh`](iptv-live.md#build-and-verification) with this private
-configuration to include the SWEET.TV DASH player.
-Keep both the configuration and the resulting IPK
-private. See [live TV startup](iptv-live.md) for preferred HLS streams,
-source outages and the live player tests.
+Create a private `config.js` defining `window.IPTV_CONFIG`. It contains
+`base` (the Dispatcharr LAN origin), `username` and `password` for the
+standard TV user. For fast startup and replay set `relay` to
+`http://<PROXY_IP>:19218/tv/<TV_KEY>` without a trailing slash. This
+key is specific to the LG. Keep the Dispatcharr proxy key and provider
+credentials on the server. An optional `channelOrder` array of numeric
+Dispatcharr IDs preserves the previous M3U order. Without it the client
+uses import order. Remove the old `playlist` and `directStreams` fields.
+The rolling buffer needs the server worker. Use
+[package-webos.sh](iptv-live.md#build-and-verification) and keep both
+the configuration and the resulting IPK private.
 
 Run the browser regression tests from the repository root with Node.js 22,
 Playwright with Chromium, and FFmpeg with libvpx and libx264 available.
