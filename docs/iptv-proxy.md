@@ -28,28 +28,45 @@ integration, subject to the [provider terms](https://sweet.tv/hu-hu/terms-of-use
 
 ## Deployment
 
-Docker Compose runs the service as `sweet-dispatcharr` on the private LAN.
-The private deployment directory is `~/.local/share/sweet-dispatcharr`.
-Copy the following files from the repository root for a fresh deployment.
-Use a private LAN address reachable by Dispatcharr and the actual source
-address of the Dispatcharr host. Set `PROXY_SUBNET` if the default Docker
-subnet conflicts with another network.
+Since 2026-12-29, Docker Compose runs `sweet-dispatcharr` in
+`/srv/sweet-dispatcharr` **on the IPTV server alongside Dispatcharr**.
+Both LAN endpoints in the private LG configuration use this machine.
+The development host has no running instance. Use key-based SSH to
+administer the IPTV server. Keep the private key on the administration
+machine and all login state outside the repository.
+
+Bind `PROXY_IP` to the IPTV server's reserved LAN address. The LG's
+actual source is its reserved `TV_IP`. When the Dispatcharr container
+connects via the published port on the same host, the proxy sees its
+Docker bridge gateway as the source. On this deployment that makes
+`DISPATCHARR_IP` the gateway of the default `10.215.90.0/28` proxy
+network. Verify the actual peer after changing networks. Set
+`PROXY_SUBNET` if the default subnet conflicts with another network.
+
+For a fresh deployment stage the four files below on the IPTV server.
+The container runs as UID and GID 65534. Only the state directory must
+be writable by that account. The application files must be readable by
+it. The deployment directory and environment file stay private.
 
 ```sh
 umask 077
-dir="$HOME/.local/share/sweet-dispatcharr"
+dir=/srv/sweet-dispatcharr
 mkdir -p "$dir/state"
 cp tools/dispatcharr-tv/proxy/{proxy.cjs,relay.cjs,sweet.js,compose.yaml} "$dir/"
 cd "$dir"
+chmod 644 proxy.cjs relay.cjs sweet.js
+chown 65534:65534 state
 if [ ! -f .env ]; then
   printf 'PROXY_UID=%s\nPROXY_GID=%s\nPROXY_IP=%s\nDISPATCHARR_IP=%s\nPROXY_KEY=%s\n' \
-    "$(id -u)" "$(id -g)" "${PROXY_IP:?}" "${DISPATCHARR_IP:?}" "$(openssl rand -hex 32)" > .env
+    65534 65534 "${PROXY_IP:?}" "${DISPATCHARR_IP:?}" "$(openssl rand -hex 32)" > .env
 fi
-if ! grep -q '^TV_KEY=' .env; then
+if [ -n "${TV_IP:-}" ] && ! grep -q '^TV_KEY=' .env; then
   printf 'TV_IP=%s\nTV_KEY=%s\n' "${TV_IP:?}" "$(openssl rand -hex 32)" >> .env
 fi
 docker compose config --quiet
-docker compose run --rm -T --no-deps proxy node /app/proxy/proxy.cjs pair
+if [ ! -s state/sweetTV.session ]; then
+  docker compose run --rm -T --no-deps proxy node /app/proxy/proxy.cjs pair
+fi
 docker compose up -d
 ```
 
@@ -72,6 +89,38 @@ settings once, copy all four files and run `docker compose up -d
 and session. To retire the service, disable its two Dispatcharr sources
 first, run `docker compose down` and remove that device from the SWEET.TV
 account.
+
+### Moving the service without changing channel IDs
+
+Stop the old Compose project before transferring the protected device
+and session files. Preserve the two independent keys. Check the TV feed
+from the LG and the M3U and XMLTV feeds from inside Dispatcharr before
+changing the sources. The M3U account uses the URL for stream identity.
+Update its source, the XMLTV source, each existing stream URL and the
+corresponding Dispatcharr `Stream.generate_hash_key` value together in
+a transaction before refreshing the account. Check the original hashes
+and target uniqueness first. Changing only the playlist address risks
+creating replacement streams and breaking manual links.
+
+The old deployment was moved to a root-only `previous-host.tar` on
+the IPTV server and verified against the original. It contains secrets.
+Always use the latest live session when moving the service again.
+
+The production refresh processed all 168 streams without creating,
+removing or marking any stale. XMLTV imported 10,632 programmes with
+zero unmapped channels. The 328 visible Dispatcharr rows retained their
+IDs, UUIDs, numbers and ordered stream lists. The old proxy was stopped
+throughout verification. Docker starts both services after reboot.
+
+All eight installed LG files matched the 1.7.0 package. With the old
+proxy stopped, a request from the LG retrieved the RTL playlist and a
+video segment. In a separate Chromium run of the packaged client with
+hls.js, relay requests went through the LG to the production server.
+RTL played at 1920×1080. One 30-second rewind reached 51 seconds behind
+live in the 80-second Dispatcharr window. Playback held for 2.1 seconds,
+resumed and returned to three seconds behind live. Restarting RTL Híradó
+opened the archive and released the buffer. The client made no external
+requests. The official SWEET.TV app stayed in the foreground on the LG.
 
 ## Session renewal
 
@@ -136,9 +185,9 @@ a small guide request triggers normal renewal even if the TV is idle.
 This uses no live stream slot. A network failure leaves the session
 available for another attempt. The provider can still revoke a login.
 
-If direct TV works but Dispatcharr gets HTTP 502, check `docker compose
-logs --tail 20 proxy`. A `SWEET.TV pairing required` message means the
-server needs its own login. From the deployment directory run
+If the relay or Dispatcharr returns HTTP 502, check `docker compose
+logs --tail 20 proxy` on the IPTV server. A `SWEET.TV pairing required`
+message means the server needs pairing. From the deployment directory run
 `docker compose run --rm -T --no-deps proxy node /app/proxy/proxy.cjs pair`
 and approve the code as above. The running proxy reads the new session
 on the next authorized request and drops the former guide cache.
