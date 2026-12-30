@@ -1722,6 +1722,9 @@
           // command. Failed starts and quality switches need no extra lease.
           if (playSession.shortWindow && playSession.sweet) updateRelayLease(playSession);
           watchQuality(playSession);
+          // A retry or a replay of the same station must not replace the previous one.
+          var last = lastChannel();
+          if (last && last.id !== playSession.channel) localStorage.setItem('previousChannel', String(last.id));
           localStorage.setItem('lastChannel', String(playSession.channel));
           if (playSession.liveChannel.sweet) localStorage.setItem('lastSweetChannel', 'sweet-' + playSession.liveChannel.sweet);
           else localStorage.removeItem('lastSweetChannel');
@@ -1817,6 +1820,16 @@
   }
 
   function enterDigit(digit) {
+    if (digit === 0 && !channelDigits) {
+      clearNumber();
+      // While tuning or after a failure, go back to the last station that played.
+      var channel = lastChannel();
+      if (channel && playSession && playSession.channel === channel.id) {
+        channel = catalogue.byId[localStorage.getItem('previousChannel')];
+      }
+      if (channel) playLive(channel, playSession && playSession.minimized);
+      return;
+    }
     clearTimeout(digitTimer);
     channelDigits += digit;
     $('channel-entry').textContent = channelDigits;

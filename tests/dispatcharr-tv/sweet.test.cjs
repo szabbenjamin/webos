@@ -384,6 +384,79 @@ test('mini-player restores the right list and focus after opening the guide', as
   await page.waitForFunction(url => video.firstElementChild?.src === url, second);
 });
 
+test('zero toggles the last two playing stations, independent of list focus and key repeat', async t => {
+  const { page } = await app(t, { relay: true });
+  const playing = () => page.evaluate(() => video.dispatchEvent(new Event('playing')));
+  await page.click('#channels [data-channel="sweet-8"]');
+  assert.equal(await currentSource(page), adaptive);
+  await playing();
+  await page.keyboard.press('0');
+  assert.equal(await page.isVisible('#channel-entry'), false);
+  assert.equal(await currentSource(page), adaptive);
+
+  await page.keyboard.press('PageUp');
+  assert.equal(await currentSource(page), second);
+  await playing();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.channel), 'sweet-11');
+  await page.keyboard.down('0');
+  assert.equal(await currentSource(page), adaptive);
+  await playing();
+  await page.keyboard.down('0');
+  await page.keyboard.up('0');
+  assert.equal(await currentSource(page), adaptive);
+  assert.equal(await page.isVisible('#library'), true);
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.channel), 'sweet-8');
+
+  await page.reload();
+  assert.equal(await currentSource(page), adaptive);
+  await playing();
+  await page.click('#restart');
+  assert.equal(await currentSource(page), adaptive);
+  await playing();
+  await page.keyboard.press('0');
+  assert.equal(await currentSource(page), second);
+  assert.equal(await page.isVisible('#library'), false);
+});
+
+test('zero returns from a failed tune without adding it to channel history', async t => {
+  const { page } = await app(t, { relay: true });
+  await page.keyboard.press('2');
+  assert.equal(await currentSource(page), adaptive);
+  await page.evaluate(() => video.dispatchEvent(new Event('playing')));
+  await page.keyboard.press('3');
+  assert.equal(await currentSource(page), second);
+  await page.evaluate(() => video.dispatchEvent(new Event('playing')));
+  await page.keyboard.press('4');
+  await page.waitForSelector('#player', { state: 'hidden' });
+  await page.keyboard.press('0');
+  assert.equal(await currentSource(page), second);
+  await page.evaluate(() => video.dispatchEvent(new Event('playing')));
+  await page.keyboard.press('0');
+  assert.equal(await currentSource(page), adaptive);
+});
+
+test('zero remains a digit inside multi-digit channel numbers', async t => {
+  const rows = Array.from({ length: 99 }, (_, i) => ({ id: i + 1, name: 'Station ' + (i + 1) }));
+  const { page } = await app(t, { relay: true, rows });
+  await page.click('#channels [data-channel="sweet-9"]');
+  assert.equal(await currentSource(page), second);
+  await page.evaluate(() => video.dispatchEvent(new Event('playing')));
+  await page.keyboard.press('1');
+  await page.keyboard.press('0');
+  assert.equal(await page.textContent('#channel-entry'), '10');
+  await page.keyboard.press('0');
+  assert.equal(await currentSource(page), adaptive);
+  assert.match(await page.textContent('#player-title'), /^100\s+RTL/);
+  assert.equal(await page.isVisible('#channel-entry'), false);
+  await page.evaluate(() => video.dispatchEvent(new Event('playing')));
+  await page.keyboard.press('1');
+  await page.keyboard.press('0');
+  await page.keyboard.press('Enter');
+  assert.match(await page.textContent('#player-title'), /^10\s+Station 10$/);
+});
+
 const mergedRows = [
   { id: 8, uuid: 'first', name: 'RTL', streams: [41, 1], tvg_id: 'a' },
   { id: 15, uuid: 'old', name: 'RTL Klub', streams: [1], tvg_id: 'old' },

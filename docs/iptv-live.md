@@ -1,5 +1,22 @@
 # Live TV startup on LG webOS
 
+## Previous channel on 0 in 1.7.1
+
+Press **0** on its own to return immediately to the previous channel.
+For example, after watching RTL and switching to TV2, **0** opens RTL
+live. Press **0** again to return to TV2. The small player stays small.
+With only one channel watched, **0** leaves it playing.
+
+The TV remembers the last two distinct stations across app restarts.
+A station counts once playback starts. Browsing the list, retrying a
+source or replaying a programme on the same station keeps the previous
+channel intact. During a channel change or after a failed start, **0**
+returns to the last station that played. If the destination is missing
+from the current list, the key has no effect.
+
+After another digit, **0** is still part of the channel number, as in
+**10** or **100**. Recording forms keep their usual number input.
+
 ## Server playback in 1.7.0
 
 The LG IPTV app needs **no SWEET.TV pairing**. Open **Élő TV** and select
