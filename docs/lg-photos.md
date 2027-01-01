@@ -22,8 +22,20 @@ ACB player must have a matching pipeline. Missing or uncertain data resets
 the timer. The Stremio menu with no players can still show photos after
 120 seconds. Avoid logging full pipeline replies as they include stream URLs.
 
-The TV requests the top folder with a depth-one PROPFIND over HTTPS. JPEG
-and PNG files up to 16 MiB are shuffled. No video, nested folders or redirects.
+At the start of each show the TV walks the entire configured folder tree
+over HTTPS. Each depth-one PROPFIND requests resource types and accepts
+only direct children on the same origin. A failed subfolder is skipped and
+counted in the log. “Photos available” counts JPEG and PNG paths before
+size, decoding and orientation checks. The TV shuffles all folders together
+and downloads files on demand (16 MiB maximum). No video or redirects.
+
+The private RAM file `/tmp/lg-photos/current.seen` records URL hashes after
+Qt acknowledges each image. A minus sign marks a rejection. Interrupting
+the show preserves the current round, including previously rejected photos
+when there were successful displays. A preloaded image stays eligible until
+acknowledged. After exhausting the queue the feed reshuffles, placing the
+last displayed photo last. A full reboot clears this history. Identical
+copies at different paths count as separate photos.
 
 ## Motion and transitions
 

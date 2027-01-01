@@ -154,7 +154,7 @@ class PhotoTest(unittest.TestCase):
             Path(folder, 'current.part').touch()
             Path(folder, 'watch.log').touch()
             clear(str(marker))
-            self.assertEqual(os.listdir(folder), ['watch.log'])
+            self.assertEqual(sorted(os.listdir(folder)), ['current.seen', 'watch.log'])
 
     def test_no_landscapes_ends_feed(self):
         config = dict(url='https://test.invalid/', username='test', password='test')
@@ -167,6 +167,46 @@ class PhotoTest(unittest.TestCase):
             display.assert_called_once_with(marker, 1)
             self.assertFalse(Path(folder, 'current-1').exists())
 
+    def test_recursive_cycle_survives_restart(self):
+        base = 'https://test.invalid/photos/'
+        config = dict(url=base, username='test', password='test')
+        sub = 'ny%C3%A1r/'
+        collection = '<propstat><prop><resourcetype><collection/></resourcetype></prop></propstat>'
+        listings = {
+            '': [('a.jpg', ''), ('b.jpg', ''), ('nyár', collection), (sub, ''), ('broken/', ''),
+                 ('%2e%2e/', ''), ('https://bad.invalid/photos/x/', '')],
+            sub: [('/photos/' + sub, ''), ('nested/', ''), ('a.jpg', '')],
+            sub + 'nested/': [('c.png', '')],
+        }
+        visits, downloads = [], []
+
+        def fetch(request, timeout):
+            self.assertTrue(request.full_url.startswith(base))
+            path = request.full_url[len(base):]
+            if request.get_method() == 'PROPFIND':
+                visits.append(path)
+                self.assertEqual(request.get_header('Depth'), '1')
+                if path == 'broken/':
+                    raise IOError()
+                entries = ''.join('<response><href>%s</href>%s</response>' % item
+                                  for item in listings[path])
+                return io.BytesIO(('<multistatus xmlns="DAV:">' + entries + '</multistatus>').encode())
+            downloads.append(path)
+            return io.BytesIO(b'\xff\xd8\xff')
+
+        with TemporaryDirectory() as folder, patch('photos.build_opener') as opener, \
+                patch('photos.random.shuffle'), patch('photos.wait_for_display') as display:
+            opener.return_value.open.side_effect = fetch
+            marker = str(Path(folder, 'current'))
+            display.side_effect = [True, False, InterruptedError, True, True, InterruptedError]
+            for _ in range(2):
+                with self.assertRaises(InterruptedError):
+                    feed(config, marker)
+                clear(marker)
+            self.assertCountEqual(visits, ['', 'broken/', sub, sub + 'nested/'] * 2)
+            self.assertEqual(downloads, ['a.jpg', 'b.jpg', sub + 'a.jpg', sub + 'a.jpg',
+                                         sub + 'nested/c.png', 'a.jpg'])
+
     def test_dav_scope(self):
         base = 'https://test.invalid/My%20photos/'
         hrefs = ['a.JPG', 'a.JPG', 'd%20e.jpeg', 'p.png', 'v.mp4', 'dir/a.jpg',
@@ -174,8 +214,8 @@ class PhotoTest(unittest.TestCase):
                  '%2e%2e%2fother.jpg', 'x.jpg?query', '/My%20photos/']
         xml = '<multistatus xmlns="DAV:">' + ''.join(
             '<response><href>%s</href></response>' % h for h in hrefs) + '</multistatus>'
-        self.assertEqual(children(base, xml.encode()), [base + name for name in
-                                                         ('a.JPG', 'd%20e.jpeg', 'p.png')])
+        self.assertEqual(children(base, xml.encode()), ([base + name for name in
+                                                         ('a.JPG', 'd%20e.jpeg', 'p.png')], []))
         self.assertIsNone(NoRedirect().redirect_request(None))
         with self.assertRaises(ValueError):
             children(base, b'<!DOCTYPE x><x/>')
