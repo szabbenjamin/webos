@@ -388,7 +388,10 @@
   }
 
   function programmeRow(container, programme, caption, channel, action) {
-    var button = row(container, programme.title || 'Műsor', caption, action);
+    var button = row(container, '', caption, action);
+    var title = document.createElement('span');
+    title.textContent = programme.title || 'Műsor';
+    button.insertBefore(title, button.firstChild);
     button.setAttribute('data-program', programme.id);
     button.programme = programme;
     markProgrammeRecording(button, channel.id, programme);
@@ -418,42 +421,52 @@
       if (request !== generation) return;
       var now = Date.now();
       var current = currentProgramme(entries, epgId, now);
-      var next;
-      var nextStart = Infinity;
-      entries.forEach(function (entry) {
-        if (entry.tvg_id !== epgId) return;
+      var upcoming = entries.filter(function (entry) {
+        if (entry.tvg_id !== epgId) return false;
         var start = Date.parse(entry.start_time);
-        if (start > now && start < nextStart) { next = entry; nextStart = start; }
-      });
+        return start > now && Date.parse(entry.end_time) > start;
+      }).sort(function (a, b) { return Date.parse(a.start_time) - Date.parse(b.start_time); })
+        .filter(function (entry, i, list) { return !i || entry.start_time !== list[i - 1].start_time; })
+        .slice(0, 3);
       var savedFocus = scheduleRequest && container.contains(scheduleRequest.focus);
       var active = savedFocus ? scheduleRequest.focus : document.activeElement;
       var restoreFocus = container.contains(active);
       container.textContent = '';
-      var currentRow;
-      var nextRow;
       if (current) {
-        currentRow = programmeRow(container, current.entry, 'Most adásban · ' + programTime(current.entry), channel,
-          function () { playLive(channel); });
-        if (channel.sweet && current.entry.replay) {
-          row(container, 'Műsor indítása az elejéről', '', function () {
-            playLive(channel, false, current.entry);
-          }).id = 'detail-restart';
-        }
+        programmeRow(container, current.entry, 'Most adásban\n' + programTime(current.entry), channel,
+          function () { playLive(channel); }).classList.add('on-air');
       } else container.textContent = 'Nincs adat az aktuális műsorról.';
-      if (next) {
-        nextRow = programmeRow(container, next, 'Következik · ' + programTime(next), channel,
-          function () {
-            if (!channel.proxy) message(next.description || next.title);
-            else openSchedule(channel, next);
-          });
+      var tomorrow = startOfDay(1).getTime();
+      var dayAfter = startOfDay(2).getTime();
+      upcoming.forEach(function (entry, index) {
+        var start = Date.parse(entry.start_time);
+        var label = index === 0 ? 'Következik\n' : '';
+        if (start >= dayAfter) label = dateLabel(new Date(start), { month: 'short', day: 'numeric' }) + '\n';
+        else if (start >= tomorrow) label = 'Holnap\n';
+        programmeRow(container, entry, label + programTime(entry), channel, function () {
+          if (!channel.proxy) message(entry.description || entry.title);
+          else openSchedule(channel, entry);
+        });
+      });
+      if (channel.sweet && current && current.entry.replay) {
+        row(container, 'Elejéről', '', function () {
+          playLive(channel, false, current.entry);
+        }).id = 'detail-restart';
       }
       updateShortcut(current && current.entry);
       if (restoreFocus) {
-        var target = (nextRow && active.programme && active.programme.id === next.id ? nextRow : currentRow) || nextRow || $('manual') || $('live-tab');
+        // A later programme can move up while the recording dialog is open.
+        var target = Array.prototype.find.call(container.children, function (button) {
+          return active.programme ? button.programme && sameProgramme(active.programme, button.programme) :
+            button.id === active.id;
+        }) || container.firstElementChild || $('manual') || $('live-tab');
         if (savedFocus) scheduleRequest.focus = target;
         else focus(target);
       }
-      var boundary = current ? Math.min(current.end, nextStart) : Math.min(now + 60000, nextStart);
+      var boundary = current ? Math.min(current.end, tomorrow) : now + 60000;
+      if (upcoming.length) boundary = Math.min(boundary, Date.parse(upcoming[0].start_time));
+      // The one-minute catalogue may still contain the show that just ended.
+      if (upcoming.length < 3) boundary = Math.min(boundary, now + 60000);
       refreshAfter(Math.max(1000, boundary - now));
     }).catch(function () {
       if (request !== generation) return;
@@ -528,6 +541,7 @@
     var request = ++generation;
     clearTimeout(liveGuideTimer);
     var section = $('detail');
+    section.classList.remove('live-detail');
     section.textContent = '';
     header(channel.name + ' · Visszanézés');
     var back = row(section, 'Vissza a csatornához', '', closeHistory);
@@ -582,6 +596,7 @@
 
   function renderDetail(focusFirst) {
     var section = $('detail');
+    section.classList.toggle('live-detail', tab === 'live');
     var request = ++generation;
     clearTimeout(liveGuideTimer);
     section.textContent = '';
@@ -637,10 +652,10 @@
         renderLiveGuide(channel, liveGuidePanel, null, request);
         return;
       }
-      shortcut = row(section, 'Ugrás a felvétel elejére', '', null);
+      shortcut = row(section, 'Felvétel elejétől', '', null);
       shortcut.id = 'detail-recording-start';
       shortcut.hidden = true;
-      row(section, 'Műsorújság megnyitása', '', function () { selectTab('guide'); focus(section.querySelector('button')); });
+      row(section, 'Műsorújság', '', function () { selectTab('guide'); focus(section.querySelector('button')); });
     } else {
       var daybar = document.createElement('div');
       daybar.className = 'daybar';
@@ -655,7 +670,8 @@
       message('A felvételhez a csatornát a Dispatcharrban is be kell állítani.');
       return;
     }
-    var manual = row(section, 'Felvétel időpont szerint', '', function () { openSchedule(channel); });
+    var manual = row(section, liveGuidePanel ? 'Felvétel időpontra' : 'Felvétel időpont szerint', '',
+      function () { openSchedule(channel); });
     manual.id = 'manual';
     if (focusFirst) focus(section.querySelector('button'));
     if (liveGuidePanel) {
@@ -775,7 +791,10 @@
   // Let the preview overlap the guide, keeping the remote's selection visible.
   $('detail').addEventListener('focus', function (event) {
     if (!playSession || !playSession.minimized) return;
-    var overlap = event.target.getBoundingClientRect().bottom - $('player').getBoundingClientRect().top;
+    var selected = event.target.getBoundingClientRect();
+    var preview = $('player').getBoundingClientRect();
+    if (selected.right <= preview.left) return;
+    var overlap = selected.bottom - preview.top;
     if (overlap > -12) $('detail').scrollTop += overlap + 12;
   }, true);
 

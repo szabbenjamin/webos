@@ -1,5 +1,26 @@
 # Live TV startup on LG webOS
 
+## Upcoming programmes on Back in 1.7.3
+
+Press **Vissza** during live TV to see the current programme and the
+next three shows on the highlighted channel. Each row shows the title
+and airtime. **Holnap** marks shows starting tomorrow. The four rows
+fit above the video preview, with the channel actions beside it.
+
+- Use **↑ / ↓** in the channel list to browse another station's schedule
+  while the same video keeps playing. Press **Vissza** again to expand it.
+- Press **→** to enter the programme list and **↓** to select a later
+  show. **OK** on an upcoming show opens the recording dialog when a
+  [recording target](iptv-recordings.md#sweettv-recording-targets-in-172)
+  is available. The selection follows that show when the guide updates.
+- Choose **Műsorújság** for the full guide. **Elejéről** and
+  **Visszanézés** appear when the station offers replay.
+
+The preview uses the existing SWEET.TV catalogue or the Dispatcharr
+guide during a relay outage. If fewer than three upcoming entries are
+available it shows those it has and checks again within a minute while
+the list is open.
+
 ## SWEET.TV channel list and autoplay in 1.7.2
 
 **Élő TV** and **Műsorújság** show only the SWEET.TV channels returned
@@ -423,8 +444,8 @@ remain available. See [DVR and rights](iptv-recordings.md).
 ## SWEET.TV replay
 
 On a channel with replay, press **↓** on the video and choose **Elejéről** to
-restart the programme shown in the player. From the list, move right to **Műsor
-indítása az elejéről** or **Visszanézés**. The latter shows available
+restart the programme shown in the player. From the list, move right
+and down past the programmes to **Elejéről** or **Visszanézés**. The latter shows available
 programmes newest first. **OK** opens one, **Élő adás** returns to the
 live channel and **Vissza** leaves the list of past programmes.
 

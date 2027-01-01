@@ -16,7 +16,7 @@ async function app(t, options = {}) {
   const state = { page, recordings: options.recordings || [], calls: [], leases: [], errors: [] };
   page.on('pageerror', e => state.errors.push(e.message));
   t.after(() => assert.deepEqual(state.errors, []));
-  await page.clock.install();
+  await page.clock.install({ time: options.time });
   await page.addInitScript(opts => {
     if (opts.panel) window.PalmSystem = { deviceInfo: JSON.stringify(opts.panel) };
     if (opts.legacy) {
@@ -121,7 +121,7 @@ async function app(t, options = {}) {
 const panel = { screenWidth: 3840, screenHeight: 2160 };
 
 function guideEntries(epg) {
-  return epg.map(e => ({ tvg_id: 'sweet-8', id: e.id, replay: e.available, title: e.text,
+  return epg.map(e => ({ tvg_id: e.tvg_id || 'sweet-8', id: e.id, replay: e.available, title: e.text,
     description: e.description, start_time: new Date(e.time_start * 1000).toISOString(),
     end_time: new Date(e.time_stop * 1000).toISOString() }));
 }
@@ -744,16 +744,124 @@ test('old and proxy recording IDs share badges and cannot create a duplicate', a
   assert.match(await page.textContent('#record-status'), /már elindult/);
 });
 
-test('the preview overlaps the lower part of the guide and the focused row scrolls above it', async t => {
-  const { page } = await app(t, { relay: true, rows: mergedRows, last: 'sweet-8' });
+function upcomingGuide(now) {
+  const entry = (id, offset, text) => ({
+    id, text, time_start: now + offset, time_stop: now + offset + 1800, available: offset < 0
+  });
+  return [
+    entry(54, 3660, 'Third'), entry(51, -1740, 'Now'), entry(52, 60, 'First'), entry(55, 5460, 'Fourth'),
+    entry(53, 1860, 'Second'), entry(56, 1860, 'Duplicate'), entry(50, -3540, 'Earlier'),
+    { ...entry(60, 120, 'Other station'), tvg_id: 'sweet-9' }
+  ];
+}
+
+test('Back shows the current programme and three upcoming shows above the preview, even with long titles', async t => {
+  const epg = upcomingGuide(Math.floor(Date.now() / 1000));
+  epg.forEach(e => { e.text += ' · Hosszú műsorcím'.repeat(7); });
+  const { page, calls } = await app(t, { relay: true, rows: mergedRows, epg });
   await page.waitForSelector('#restart');
+  await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 461 })));
+  await page.waitForSelector('#detail [data-program="54"]');
+  const programmes = page.locator('#detail [data-program]');
+  assert.deepEqual(await programmes.evaluateAll(rows => rows.map(row => row.dataset.program)), ['51', '52', '53', '54']);
+  assert.match(await programmes.first().textContent(), /Most adásban/);
+  for (const [width, height] of [[1920, 1080], [1280, 720]]) {
+    await page.setViewportSize({ width, height });
+    const covered = await page.evaluate(() => {
+      const preview = document.getElementById('player').getBoundingClientRect();
+      const detail = document.getElementById('detail').getBoundingClientRect();
+      return [...document.querySelectorAll('#detail button:not([hidden])')].filter(button => {
+        const rect = button.getBoundingClientRect();
+        return rect.top < detail.top || rect.bottom > detail.bottom ||
+          (rect.right > preview.left && rect.bottom > preview.top);
+      }).map(button => button.id || button.dataset.program);
+    });
+    assert.deepEqual(covered, []);
+  }
+  await page.keyboard.press('ArrowDown');
+  await page.waitForSelector('#detail [data-program="60"]');
+  assert.deepEqual(await programmes.evaluateAll(rows => rows.map(row => row.dataset.program)), ['60']);
+  assert.match(await page.textContent('#detail'), /Nincs adat az aktuális műsorról/);
   await page.keyboard.press('Escape');
-  await page.waitForSelector('#manual');
+  assert.equal(await page.isVisible('#library'), false);
+  assert.deepEqual(calls.map(c => c.data.channel_id), [8]);
+});
+
+test('the third upcoming show can be scheduled across a guide refresh without moving the selection', async t => {
+  const now = Math.floor(Date.now() / 1000);
+  const epg = upcomingGuide(now);
+  const { page, recordings } = await app(t, { relay: true, rows: mergedRows, epg });
+  assert.equal(await currentSource(page), adaptive);
+  await page.evaluate(() => video.dispatchEvent(new Event('playing')));
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#detail [data-program="54"]');
+  await page.keyboard.press('ArrowRight');
+  for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  assert.equal(await page.textContent('#schedule-title'), 'Third');
+  await page.clock.fastForward(61000);
+  await page.waitForSelector('#detail [data-program="55"]');
+  assert.equal(await page.getAttribute('#detail .on-air', 'data-program'), '52');
+  await page.click('#confirm');
+  await page.waitForSelector('#modal', { state: 'hidden' });
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.program), '54');
+  assert.equal(recordings.length, 1);
+  assert.equal(recordings[0].channel, 22);
+  assert.equal(recordings[0].custom_properties.program.id, 54);
+  assert.equal(Date.parse(recordings[0].start_time), (now + 3660) * 1000);
+  assert.equal(await page.isVisible('[data-program="54"] .recording-badge[data-state="scheduled"]'), true);
+  assert.equal(await currentSource(page), adaptive);
+});
+
+test('after midnight the upcoming rows lose the tomorrow label and keep focus', async t => {
+  const time = new Date(2027, 0, 1, 23, 45).getTime();
+  const { page } = await app(t, { time, relay: true, epg: upcomingGuide(time / 1000) });
+  assert.equal(await currentSource(page), adaptive);
+  await page.evaluate(() => video.dispatchEvent(new Event('playing')));
+  await page.keyboard.press('Escape');
+  const later = page.locator('#detail [data-program="53"]');
+  await later.focus();
+  assert.match(await later.textContent(), /Holnap/);
+  await page.clock.fastForward(61000);
+  await page.waitForSelector('#detail [data-program="55"]');
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.program), '53');
+  await page.clock.fastForward(15 * 60000);
+  await page.waitForFunction(() => !document.getElementById('detail').textContent.includes('Holnap'));
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.program), '53');
+  await page.keyboard.press('Enter');
+  assert.equal(await page.textContent('#message'), 'Second');
+  assert.equal(await currentSource(page), adaptive);
+});
+
+test('a short preview refills from the next catalogue without waiting for the current show to end', async t => {
+  const now = Math.floor(Date.now() / 1000);
+  const epg = upcomingGuide(now - 120).filter(e => [52, 53].includes(e.id));
+  const { page, calls } = await app(t, { relay: true, epg });
+  assert.equal(await currentSource(page), adaptive);
+  await page.evaluate(() => video.dispatchEvent(new Event('playing')));
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#detail [data-program="53"]');
+  const programmes = page.locator('#detail [data-program]');
+  assert.equal(await programmes.count(), 2);
+  epg.push(...upcomingGuide(now - 120).filter(e => [54, 55].includes(e.id)));
+  await page.clock.fastForward(61000);
+  await page.waitForSelector('#detail [data-program="55"]');
+  assert.deepEqual(await programmes.evaluateAll(rows => rows.map(row => row.dataset.program)), ['52', '53', '54', '55']);
+  assert.deepEqual(calls.map(c => c.data.channel_id), [8]);
+});
+
+test('the full guide still scrolls focused rows above the preview', async t => {
+  const guide = guideEntries(upcomingGuide(Math.floor(Date.now() / 1000)));
+  const { page } = await app(t, { relay: true, rows: mergedRows, guide });
+  await page.keyboard.press('Escape');
+  await page.click('#guide-tab');
+  await page.waitForSelector('[data-program="54"]');
   const overlay = await page.evaluate(() => {
     const rect = id => document.getElementById(id).getBoundingClientRect();
-    const before = rect('manual').bottom > rect('player').top;
-    document.getElementById('manual').focus();
-    return [before, rect('manual').bottom < rect('player').top, rect('player').left > rect('channels').right];
+    const row = document.querySelector('[data-program="54"]');
+    const before = row.getBoundingClientRect().bottom > rect('player').top;
+    row.focus();
+    return [before, row.getBoundingClientRect().bottom < rect('player').top, rect('player').left > rect('channels').right];
   });
   assert.deepEqual(overlay, [true, true, true]);
 });

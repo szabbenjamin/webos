@@ -16,6 +16,21 @@ nav .selected { color: #a0f4dc; }
 #channels button, #detail .row { width: 100%; display: block; margin: 0 0 0.34em; }
 #channels .selected { color: #a0f4dc; }
 #detail .row small { display: block; color: #d0dbe2; font-size: 0.77em; margin-top: 0.15em; }
+/* Four programme rows above the preview, with the station actions beside it. */
+#detail.live-detail h1 { margin: 0 0 1.1vh; font-size: 1.35em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#detail.live-detail .row[data-program] {
+  position: relative; height: 8.3vh; margin-bottom: 0.94vh; padding: 0 1.5em 0 13vw;
+  font-size: 0.92em; line-height: 1.15;
+}
+#detail.live-detail .row small {
+  position: absolute; top: 50%; left: 1.1vw; transform: translateY(-50%);
+  margin: 0; font-size: 0.87em; white-space: pre-line; font-variant-numeric: tabular-nums;
+}
+#detail.live-detail .on-air small { color: #a0f4dc; font-weight: bold; }
+#detail.live-detail .row[data-program] span:not(.recording-badge) {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+}
+#detail.live-detail .row .recording-badge { position: absolute; top: 50%; right: 0.4em; transform: translateY(-50%); }
 .recording-badge { display: inline-block; vertical-align: 0.06em; width: 0.55em; height: 0.55em; margin-right: 0.42em; border: 0.08em solid #ff6868; border-radius: 50%; }
 .recording-badge[data-state="recording"] { background: #ff6868; }
 h1 { margin: 0.14em 0 0.4em; font-size: 1.6em; }
@@ -28,6 +43,10 @@ p { margin: 0.45em 0 0.8em; }
 .mini-player #player { top: auto; left: auto; right: 4vw; bottom: 4vh; width: 40vw; height: 22.5vw; outline: 2px solid #536274; box-shadow: 0 0.4em 1em rgba(0, 0, 0, 0.45); }
 .mini-player #video { cursor: pointer; }
 .mini-player #detail::after { content: ''; display: block; height: 22.5vw; }
+.mini-player #detail.live-detail::after { display: none; }
+.mini-player #detail.live-detail .row:not([data-program]) {
+  width: calc(100% - 41.3vw); min-height: 6vh; padding: 0.28em 0.7em; font-size: 0.85em;
+}
 #transport { position: absolute; right: 4vw; bottom: 4vh; left: 4vw; padding: 2vh 2vw; background: rgba(15, 23, 31, 0.94); border-radius: 12px; }
 #player-title { font-weight: bold; font-size: 1.3em; }
 #programme { margin: 0.4em 0; }
