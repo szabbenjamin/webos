@@ -1,5 +1,32 @@
 # Live TV startup on LG webOS
 
+## SWEET.TV channel list and autoplay in 1.7.2
+
+**Élő TV** and **Műsorújság** show only the SWEET.TV channels returned
+by the private TV server, in provider order. Numbers start at 1 without
+gaps. The number keys, **P+**, **P−** and **0** use this same list.
+The old Dispatcharr import order and the private `channelOrder` setting
+no longer affect the TV.
+
+On launch or return to the foreground, the app opens the last SWEET.TV
+station that played. It prefers the saved provider ID and can map an old
+numeric ID to a current station. With no match it opens the first station.
+On 2027-01-01 the server returned 168 stations starting with RTL HD, TV2 HD
+and Film+ HD. TV Paprika moved from 58 to 120. Numbers can change when
+SWEET.TV changes its lineup.
+
+Live playback uses the relay. The only alternative is the same station's
+[dedicated SWEET.TV buffer](iptv-proxy.md#dispatcharr-0341). Old imports
+and channels with mixed sources cannot supply live video or rewind. If
+both attempts fail, the list reopens and the last working station stays
+saved. Replay still requires the relay.
+
+If the catalogue request fails, the TV can list the dedicated SWEET.TV
+channels in Dispatcharr order. A successful empty catalogue stays empty.
+Use **Élő TV** to retry. [Saved recordings](iptv-recordings.md) remain
+available even without a live channel list. The older source selection
+and pairing notes below describe previous releases.
+
 ## Previous channel on 0 in 1.7.1
 
 Press **0** on its own to return immediately to the previous channel.
@@ -511,10 +538,10 @@ tune releases the buffer and returns to the list. Rewind has its own
 3. Check the relay's configured TV peer and dedicated key. For a live
    issue verify that the server returns a local media playlist with
    advancing segments. The TV must never receive provider URLs.
-4. For a broken independent source, change the stream order on the
-   existing Dispatcharr row and verify actual TS bytes. Retaining the
-   row preserves the numeric recording target. Restart the app to reload
-   updated rows. No external URL belongs in the TV package.
+4. For 1.7.2 and later, check the dedicated Dispatcharr row with the
+   matching `sweet-<id>`. Verify it contains only the provider stream
+   and delivers actual TS bytes. Restart the app to reload updated rows.
+   No external URL belongs in the TV package.
 
 On 2026-12-24 the M3U was available while several shared media servers
 timed out. The LG played M1, M2, M4 Sport, M5, Duna, Duna World, Euronews,

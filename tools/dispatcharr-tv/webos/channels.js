@@ -1,5 +1,5 @@
-// One row per station. Keep the provider ID for replay and every server
-// ID for existing recordings, even when two rows have the same name.
+// Only SWEET.TV stations can be tuned. Numeric Dispatcharr IDs are
+// aliases for old timers and viewing history, never extra live sources.
 function mergeChannels(rows, relay) {
   'use strict';
   var aliases = {
@@ -16,43 +16,57 @@ function mergeChannels(rows, relay) {
 
   var byName = Object.create(null);
   var byId = Object.create(null);
+  var byStream = Object.create(null);
   var byNumber = Object.create(null);
   var channels = [];
-  var proxies = [];
-  var number = 0;
-  function add(row, id, n) {
-    var key = station(row.name || String(id));
-    var channel = byName[key];
-    if (!channel) {
-      channel = { id: id, number: n || ++number, name: row.name, servers: [] };
-      byName[key] = channel;
-      channels.push(channel);
+  var proxies = Object.create(null);
+  rows.forEach(function (row) {
+    // Mixed rows can silently fail over to another provider on the server.
+    if (/^sweet-[1-9]\d*$/.test(row.tvg_id) && row.uuid && Array.isArray(row.streams) && row.streams.length === 1) {
+      proxies[row.tvg_id] = row;
     }
-    byNumber[n || channel.number] = channel;
-    byId[id] = channel;
-    return channel;
+  });
+
+  function add(id, name, provider) {
+    if (byId[id]) return;
+    var proxy = proxies[id];
+    var channel = { id: id, number: channels.length + 1, name: name || id, proxy: proxy };
+    if (provider) {
+      channel.sweet = provider.sweet;
+      channel.replayDays = provider.replayDays;
+      channel.noForward = provider.noForward;
+    }
+    channels.push(channel);
+    byId[id] = byNumber[channel.number] = channel;
+    if (proxy) byStream[proxy.streams[0]] = channel;
+    // A name alone cannot distinguish two separate provider IDs.
+    var key = station(channel.name);
+    byName[key] = byName[key] === undefined ? channel : null;
+  }
+
+  if (relay) {
+    // A successful catalogue, even an empty one, overrides stale imports.
+    relay.forEach(function (row) {
+      if (/^sweet-[1-9]\d*$/.test(row.id) && row.id === 'sweet-' + row.sweet) {
+        add(row.id, row.name, row);
+      }
+    });
+  } else {
+    Object.keys(proxies).map(function (id) { return proxies[id]; })
+      .sort(function (a, b) { return a.channel_number - b.channel_number; })
+      .forEach(function (row) { add(row.tvg_id, row.name); });
   }
 
   rows.forEach(function (row) {
-    if (/^sweet-\d+$/.test(row.tvg_id)) proxies.push(row);
-    else add(row, row.id, ++number).servers.push(row);
+    var channel;
+    if (/^sweet-/.test(row.tvg_id)) channel = byId[row.tvg_id];
+    else {
+      var stream = (row.streams || []).find(function (id) { return byStream[id]; });
+      channel = byStream[stream] || byName[station(row.name || '')];
+    }
+    if (channel) byId[row.id] = channel;
   });
-  // The proxy has its own fixed order. Its numeric ID
-  // is needed by the DVR, its UUID by the live buffer worker.
-  proxies.sort(function (a, b) { return a.channel_number - b.channel_number; });
-  proxies.forEach(function (row) {
-    var channel = add(row, row.tvg_id);
-    byId[row.id] = channel;
-    channel.proxy = row;
-    channel.servers.push(row);
-  });
-  relay.forEach(function (row) {
-    var channel = byId[row.id] || add(row, row.id);
-    channel.sweet = row.sweet;
-    channel.replayDays = row.replayDays;
-    channel.noForward = row.noForward;
-  });
-  return { channels: channels, byId: byId, byNumber: byNumber, maxNumber: number };
+  return { channels: channels, byId: byId, byNumber: byNumber, maxNumber: channels.length };
 }
 
 if (typeof module !== 'undefined' && module.exports) module.exports = mergeChannels;

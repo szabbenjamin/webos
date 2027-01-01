@@ -5,6 +5,17 @@ recording through Dispatcharr's HLS playlist and a finished recording
 through its file endpoint. **OK / Enter** pauses or resumes playback.
 **◀ / ▶** moves by 30 seconds. **Vissza** closes the recording.
 
+## SWEET.TV recording targets in 1.7.2
+
+New timers and **REC** use the numeric ID of the station's dedicated
+SWEET.TV row in Dispatcharr. This keeps server failover to unrelated
+sources out of new recordings. A station available only through the
+relay can play without a recording button. Existing timers and files
+keep their original targets. The app maps old IDs to the current
+station for recording indicators, duplicate checks and replay lookup.
+**Felvételek** still lists recordings from stations outside the
+[live lineup](iptv-live.md#sweettv-channel-list-and-autoplay-in-172).
+
 ## Server-only playback in 1.7.0
 
 All recording requests and files stay on Dispatcharr. Existing timers,
@@ -95,9 +106,9 @@ Create a private `config.js` defining `window.IPTV_CONFIG`. It contains
 standard TV user. For fast startup and replay set `relay` to
 `http://<PROXY_IP>:19218/tv/<TV_KEY>` without a trailing slash. This
 key is specific to the LG. Keep the Dispatcharr proxy key and provider
-credentials on the server. An optional `channelOrder` array of numeric
-Dispatcharr IDs preserves the previous M3U order. Without it the client
-uses import order. Remove the old `playlist` and `directStreams` fields.
+credentials on the server. Version 1.7.2 follows the SWEET.TV catalogue
+order. The old `channelOrder`, `playlist` and `directStreams` fields
+can be removed.
 The rolling buffer needs the server worker. Use
 [package-webos.sh](iptv-live.md#build-and-verification) and keep both
 the configuration and the resulting IPK private.

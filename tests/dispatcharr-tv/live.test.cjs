@@ -33,7 +33,7 @@ async function live(t, { streams = [99, 1], url = primary, noPlaylist = false, r
   const leases = [];
   const unexpected = [];
   t.after(() => assert.deepEqual(unexpected, []));
-  const config = { channelOrder: [10, 20], playlist: noPlaylist ? undefined : '/playlist', directStreams: { 99: url } };
+  const config = { channelOrder: [20, 10], playlist: noPlaylist ? undefined : '/playlist', directStreams: { 99: url } };
   await page.route('**/*', route => {
     const req = route.request();
     const parsed = new URL(req.url());
@@ -51,8 +51,10 @@ async function live(t, { streams = [99, 1], url = primary, noPlaylist = false, r
       case '/playlist': return route.fulfill({ body: playlist });
       case '/api/accounts/token/': return json({ access: 'test' });
       case '/api/channels/channels/': return json([
-        { id: 20, uuid: 'b', name: 'Second', tvg_id: 'b', streams: [2] },
-        { id: 10, uuid: 'a', name: 'First', tvg_id: 'a', streams }
+        { id: 20, uuid: 'b', name: 'Second', tvg_id: 'sweet-20', channel_number: 1002, streams: [2] },
+        { id: 10, uuid: 'a', name: 'First', tvg_id: 'sweet-10', channel_number: 1001, streams: [3] },
+        { id: 30, uuid: 'other', name: 'First', tvg_id: 'a', streams },
+        { id: 40, uuid: 'old', name: 'Other', tvg_id: 'b', streams: [4] }
       ]);
       case '/api/channels/recordings/':
       case '/api/epg/epgdata/': return json([]);
@@ -65,7 +67,7 @@ async function live(t, { streams = [99, 1], url = primary, noPlaylist = false, r
     }
   });
   await page.goto('http://tv.test/index.html');
-  await page.click('[data-channel="10"]');
+  await page.waitForSelector('#player');
   return { page, leases };
 }
 
@@ -74,14 +76,14 @@ async function start(page, src) {
   await page.evaluate(() => video.dispatchEvent(new Event('playing')));
 }
 
-test('only Dispatcharr serves live media, including old preferred and imported streams', async t => {
+test('only SWEET.TV proxies can autoplay without a relay, regardless of old stream preferences', async t => {
   for (const options of [{}, { streams: [1] }, { noPlaylist: true }, { streams: [1, 99] }]) {
     const { page, leases } = await live(t, { ...options, ready: true });
-    assert.match(await page.textContent('[data-channel="10"]'), /^1\s+First/);
+    assert.deepEqual(await page.locator('#channels button').allTextContents(), ['1   First', '2   Second']);
     assert.equal(await page.evaluate(() => localStorage.lastChannel), undefined);
     await start(page, buffer);
-    await page.clock.fastForward(25000);
-    assert.equal(await page.evaluate(() => localStorage.lastChannel), '10');
+    await page.clock.fastForward(36000);
+    assert.equal(await page.evaluate(() => localStorage.lastChannel), 'sweet-10');
     assert.equal(await page.isVisible('#player'), true);
     assert.equal(leases[0], 'a');
   }
@@ -91,7 +93,7 @@ test('a stalled server never opens a configured external link', async t => {
   const { page, leases } = await live(t);
   await page.clock.fastForward(1800);
   assert.equal(await page.evaluate(() => video.src), '');
-  await page.clock.fastForward(21000);
+  await page.clock.fastForward(36000);
   assert.equal(await page.isVisible('#player'), false);
   await page.waitForFunction(() => document.getElementById('message').textContent.includes('Nem indult'));
   assert.equal(leases[0], 'a');
@@ -101,30 +103,36 @@ test('no frames after tuning releases the buffer and leaves the last working cha
   for (const ready of [true, false]) {
     const { page, leases } = await live(t, { ready });
     if (ready) await start(page, buffer);
-    else await page.evaluate(() => localStorage.setItem('lastChannel', '10'));
+    else await page.evaluate(() => localStorage.setItem('lastChannel', 'sweet-10'));
+    const release = page.waitForResponse(r => r.request().method() === 'PUT' && r.request().postDataJSON().tvs.lg.uuid === null);
     const tuning = page.waitForResponse(response => {
       const req = response.request();
       return req.method() === 'PUT' && req.postDataJSON().tvs.lg.uuid === 'b';
     });
     await page.keyboard.press('PageUp');
+    await (await release).finished();
+    await page.clock.fastForward(7000);
     await tuning;
     if (ready) await page.waitForFunction(url => video.src === url, buffer);
     const released = page.waitForRequest(req => req.method() === 'PUT' && req.postDataJSON().tvs.lg.uuid === null);
-    await page.clock.fastForward(21000);
+    await page.clock.fastForward(36000);
     await released;
     assert.equal(await page.isVisible('#player'), false);
     assert.match(await page.textContent('#message'), /Nem indult el az élő adás/);
-    assert.equal(await page.evaluate(() => localStorage.lastChannel), '10');
+    assert.equal(await page.evaluate(() => localStorage.lastChannel), 'sweet-10');
     assert.deepEqual(leases.slice(0, 3), ['a', null, 'b']);
   }
 });
 
 test('switching away from a loading channel cannot close the next channel', async t => {
   const { page } = await live(t, { ready: true });
+  const release = page.waitForResponse(r => r.request().method() === 'PUT' && r.request().postDataJSON().tvs.lg.uuid === null);
   await page.keyboard.press('PageUp');
+  await (await release).finished();
+  await page.clock.fastForward(7000);
   await page.waitForFunction(() => document.getElementById('player-title').textContent.includes('Second'));
   await start(page, buffer);
-  await page.clock.fastForward(25000);
-  assert.equal(await page.evaluate(() => localStorage.lastChannel), '20');
+  await page.clock.fastForward(36000);
+  assert.equal(await page.evaluate(() => localStorage.lastChannel), 'sweet-20');
   assert.equal(await page.isVisible('#player'), true);
 });

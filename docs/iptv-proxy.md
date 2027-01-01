@@ -226,6 +226,14 @@ private sources. If configured, substitute `PROXY_PORT` for 19218.
    and actual audio and video in Dispatcharr. A playlist download alone
    does not verify playback.
 
+For [LG client 1.7.2](iptv-live.md#sweettv-channel-list-and-autoplay-in-172)
+keep exactly one SWEET.TV stream on each auto-synced row. The client
+matches the relay's provider ID to the row's `tvg_id` and uses its UUID
+for rewind and its numeric ID for new timers. Rows with multiple streams
+are ineligible for both. The older manual links below can stay in place
+for existing timers and other clients. Changing their order has no effect
+on the LG's live playback.
+
 On 2026-12-24 the separate group held 168 channels numbered 1001–1168
 with 168 exact EPG matches. The 160 original channels were preserved.
 167 of the new channels had current programmes during verification. The

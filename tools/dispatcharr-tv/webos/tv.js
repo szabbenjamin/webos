@@ -294,18 +294,6 @@
     updateRecordingStart($('recording-start'), playSession.liveChannel, programme);
   }
 
-  function orderChannels(list) {
-    // Older versions read a public M3U to recover the original numbering.
-    // Keep only the ordered Dispatcharr IDs, never the source URLs.
-    var rank = Object.create(null);
-    (cfg.channelOrder || []).forEach(function (id, index) { rank[id] = index + 1; });
-    function importId(channel) { return Math.min.apply(null, channel.streams || []); }
-    return list.sort(function (a, b) {
-      return (rank[a.id] || Infinity) - (rank[b.id] || Infinity) ||
-        importId(a) - importId(b) || a.channel_number - b.channel_number;
-    });
-  }
-
   function message(text) { $('message').textContent = text || ''; }
   function errorMessage(error) { message(error.message); }
   function row(parent, title, caption, action) {
@@ -339,7 +327,7 @@
   }
 
   function serverEpgId(channel) {
-    var server = channel.proxy || channel.servers[0];
+    var server = channel.proxy;
     return server && (epgById[server.effective_epg_data_id || server.epg_data_id] || server.tvg_id);
   }
 
@@ -455,7 +443,7 @@
       if (next) {
         nextRow = programmeRow(container, next, 'Következik · ' + programTime(next), channel,
           function () {
-            if (!channel.servers.length) message(next.description || next.title);
+            if (!channel.proxy) message(next.description || next.title);
             else openSchedule(channel, next);
           });
       }
@@ -568,8 +556,8 @@
   }
 
   function relayChannels() {
-    if (!relay) return Promise.resolve([]);
-    return relay.catalogue().then(function (data) { return data.channels; }).catch(function () { return []; });
+    if (!relay) return Promise.resolve(null);
+    return relay.catalogue().then(function (data) { return data.channels; }).catch(function () { return null; });
   }
 
   function replayStation(recording) {
@@ -645,7 +633,7 @@
           openHistory(channel);
         }).id = 'history';
       }
-      if (!channel.servers.length) {
+      if (!channel.proxy) {
         renderLiveGuide(channel, liveGuidePanel, null, request);
         return;
       }
@@ -663,7 +651,7 @@
       date.textContent = (day === 0 ? 'Ma · ' : '') + dateLabel(startOfDay(day), { month: 'long', day: 'numeric', weekday: 'long' });
       section.appendChild(date);
     }
-    if (!channel.servers.length) {
+    if (!channel.proxy) {
       message('A felvételhez a csatornát a Dispatcharrban is be kell állítani.');
       return;
     }
@@ -694,9 +682,8 @@
   }
 
   function openSchedule(channel, program, player) {
-    if (!channel.servers.length) return;
-    var server = player && player.server || recordingServer(channel);
-    scheduleRequest = { channel: server.id, station: channel.id, program: program, player: player, focus: document.activeElement };
+    if (!channel.proxy) return;
+    scheduleRequest = { channel: channel.proxy.id, station: channel.id, program: program, player: player, focus: document.activeElement };
     $('schedule-title').textContent = program ? (program.title || 'Műsor') : channel.name;
     $('schedule-description').textContent = program ?
       channel.name + ' · ' + (player ? 'Mostantól ' + clock(program.end_time) + '-ig' : programTime(program)) : '';
@@ -825,13 +812,12 @@
     showChannel(playSession.liveChannel, true);
   }
 
-  function beginPlayer(title, channel, minimized, source) {
+  function beginPlayer(title, channel, minimized, bufferOnly) {
     previousFocus = document.activeElement;
     playSession = { channel: channel && channel.id, liveChannel: channel };
-    if (source) {
-      playSession.sweet = source.sweet;
-      playSession.server = source.server;
-      playSession.uuid = source.server ? source.server.uuid : channel.id;
+    if (channel) {
+      if (!bufferOnly) playSession.sweet = channel.sweet;
+      playSession.uuid = channel.proxy ? channel.proxy.uuid : channel.id;
     }
     setPlayerView(Boolean(minimized));
     $('player').hidden = false;
@@ -844,7 +830,7 @@
     $('edge').hidden = !channel;
     $('restart').hidden = true;
     $('forward').disabled = false;
-    $('record').hidden = !channel || !channel.servers.length;
+    $('record').hidden = !channel || !channel.proxy;
     playerRecordingMessage('');
     $('pause').disabled = true;
     $('timeline').value = 0;
@@ -882,8 +868,9 @@
 
   function playerError(session, text) {
     if (playSession !== session) return;
-    if (session.alternatives && session.alternatives.length) {
-      playLive(session.liveChannel, session.minimized, null, null, session.alternatives);
+    // Only the dedicated SWEET.TV buffer can replace a failed live relay.
+    if (session.sweet && !session.replay && session.liveChannel.proxy) {
+      playLive(session.liveChannel, session.minimized, null, null, true);
       return;
     }
     closePlayer();
@@ -1251,11 +1238,7 @@
   function startRelay(session) {
     relay.open(session.sweet, session.replay).then(function (media) {
       if (playSession !== session) return;
-      if (!session.replay && session.server && session.server.uuid) {
-        // Use the matching server feed for the rolling buffer and retain
-        // the original numeric channel for recordings.
-        var proxy = session.liveChannel.proxy;
-        if (proxy && !usesProxy(session.liveChannel, session.server)) session.uuid = proxy.uuid;
+      if (!session.replay && session.liveChannel.proxy) {
         session.shortWindow = true;
         session.pausedAt = null;
       }
@@ -1264,40 +1247,9 @@
     }).catch(function (error) { playerError(session, error.message); });
   }
 
-  function recordingServer(channel) {
-    // When streams have been linked, the original ID keeps the guide,
-    // timers and server-side backups. Otherwise prefer the registered proxy.
-    var first = channel.servers[0];
-    var proxy = channel.proxy;
-    if (!proxy) return first;
-    var linked = (proxy.streams || []).some(function (id) { return (first.streams || []).indexOf(id) >= 0; });
-    return linked ? first : proxy;
-  }
-
-  function liveSources(channel, replay) {
-    var sources = [];
-    if (channel.sweet) sources.push({ sweet: channel.sweet, server: recordingServer(channel) });
-    if (replay) return sources;
-    // Keep known working local replacements fast. A registered channel
-    // with an ordered stream list already covers all of its linked backups.
-    var covered = [];
-    channel.servers.forEach(function (row) {
-      var streams = row.streams || [];
-      if (streams.length && streams.every(function (id) { return covered.indexOf(id) >= 0; })) return;
-      covered = covered.concat(streams);
-      sources.push({ server: row });
-    });
-    return sources;
-  }
-
   function usesProxy(channel, server) {
     return channel.proxy && server && (server.uuid === channel.proxy.uuid ||
       (channel.proxy.streams || []).indexOf((server.streams || [])[0]) >= 0);
-  }
-
-  function proxyBuffer(session) {
-    var channel = session.liveChannel;
-    return channel.proxy && (session.uuid === channel.proxy.uuid || usesProxy(channel, session.server));
   }
 
   function releaseBuffer(session) {
@@ -1309,17 +1261,15 @@
     clearInterval(session.heartbeat);
     session.heartbeat = null;
     var released = writeLease(null).catch(function () {});
-    if (proxyBuffer(session)) {
-      // The PUT only clears the request. The worker polls every 300 ms,
-      // allows FFmpeg 2 s to exit and the TS proxy may not notice until
-      // the next 4 s segment. Avoid sending the new UUID into failover.
-      releasedProxy = { uuid: session.uuid, readyAt: released.then(function () { return Date.now() + 6500; }) };
-    }
+    // The PUT only clears the request. The worker polls every 300 ms,
+    // allows FFmpeg 2 s to exit and the TS proxy may not notice until
+    // the next 4 s segment. Avoid sending the new UUID into failover.
+    releasedProxy = { uuid: session.uuid, readyAt: released.then(function () { return Date.now() + 6500; }) };
   }
 
   function leaseBuffer(session) {
     if (session.pendingLease || session.heartbeat) return;
-    if (!releasedProxy || releasedProxy.uuid === session.uuid || !proxyBuffer(session)) {
+    if (!releasedProxy || releasedProxy.uuid === session.uuid) {
       return startLease(session);
     }
     // Relay playback continues independently. Retuning during this
@@ -1340,7 +1290,7 @@
   }
 
   function startLease(session) {
-    if (proxyBuffer(session)) releasedProxy = null;
+    releasedProxy = null;
     writeLease(session.uuid).then(function () {
       if (playSession !== session || !session.heartbeat) return;
       if (session.shortWindow && session.bufferSeek) watchBuffer(session);
@@ -1361,7 +1311,7 @@
       if (!station || !station.proxy) return false;
       return recordingsByChannel[id].some(function (rec) {
         if (rec.end <= now || rec.start > now + 15000) return false;
-        var target = station.servers.find(function (row) { return row.id === rec.recording.channel; });
+        var target = dispatchChannels.find(function (row) { return row.id === rec.recording.channel; });
         return usesProxy(station, target) && target.uuid !== session.uuid;
       });
     });
@@ -1374,29 +1324,26 @@
     }
   }
 
-  function playLive(channel, minimized, replay, offset, alternatives) {
-    if (!alternatives && playSession && playSession.channel === channel.id && !playSession.replay && !replay) {
+  function playLive(channel, minimized, replay, offset, bufferOnly) {
+    if (!bufferOnly && playSession && playSession.channel === channel.id && !playSession.replay && !replay) {
       if (!minimized) expandPlayer();
       return;
     }
     if (playSession) closePlayer();
     showChannel(channel);
-    var sources = alternatives || liveSources(channel, replay);
-    var source = sources.shift();
     var title = channel.number + '   ' + channel.name;
-    var session = beginPlayer(replay ? title + ' · ' + replay.title : title, channel, minimized, source);
-    session.alternatives = sources;
+    var session = beginPlayer(replay ? title + ' · ' + replay.title : title, channel, minimized, bufferOnly);
     if (replay) {
       session.replay = replay;
       session.replayOffset = offset || 0;
       $('forward').disabled = channel.noForward;
       $('record').hidden = true;
     }
-    if (alternatives) $('position').textContent = 'Másik forrás indítása…';
+    if (bufferOnly) $('position').textContent = 'SWEET.TV-puffer indítása…';
     // Each attempt has a fresh session. Late API, media and buffer events
     // from a failed source cannot replace the next source or its deadline.
-    var startupLimit = channel.proxy ? 35000 : 20000;
-    if (session.sweet) startupLimit = sources.length ? 8000 : 20000;
+    var startupLimit = 35000;
+    if (session.sweet) startupLimit = !replay && channel.proxy ? 8000 : 20000;
     watchStartup(session, startupLimit);
     if (session.sweet) startRelay(session);
     else leaseBuffer(session);
@@ -1726,8 +1673,7 @@
           var last = lastChannel();
           if (last && last.id !== playSession.channel) localStorage.setItem('previousChannel', String(last.id));
           localStorage.setItem('lastChannel', String(playSession.channel));
-          if (playSession.liveChannel.sweet) localStorage.setItem('lastSweetChannel', 'sweet-' + playSession.liveChannel.sweet);
-          else localStorage.removeItem('lastSweetChannel');
+          localStorage.setItem('lastSweetChannel', playSession.channel);
           showTransport();
         }
       }
@@ -1773,7 +1719,7 @@
   };
   $('leave').onclick = backFromPlayer;
   $('live-tab').onclick = function () {
-    if (!catalogue.channels.length || dispatchError || (relay && !sweetChannels.length)) return window.location.reload();
+    if (!catalogue.channels.length || dispatchError || (relay && !sweetChannels)) return window.location.reload();
     selectTab('live', true);
   };
   $('guide-tab').onclick = function () { selectTab('guide', true); };
@@ -1924,16 +1870,14 @@
   });
 
   function lastChannel() {
-    var id = localStorage.getItem('lastChannel');
-    if (!id) return null;
-    return catalogue.byId[id] || catalogue.byId[localStorage.getItem('lastSweetChannel')];
+    // Older builds saved a numeric Dispatcharr ID alongside the provider ID.
+    return catalogue.byId[localStorage.getItem('lastSweetChannel')] || catalogue.byId[localStorage.getItem('lastChannel')];
   }
 
   function resumeApp() {
     if (document.hidden || !channels.length) return;
     pollRecordings();
-    var channel = lastChannel();
-    if (!playSession && channel && $('modal').hidden) playLive(channel);
+    if (!playSession && $('modal').hidden) playLive(lastChannel() || channels[0]);
   }
 
   document.addEventListener('visibilitychange', function () {
@@ -1950,7 +1894,7 @@
     allRows('/api/epg/epgdata/').catch(function () { return []; })]).then(function (result) {
     result[1].forEach(function (entry) { epgById[entry.id] = entry.tvg_id; });
     setInterval(pollRecordings, 5000);
-    return orderChannels(result[0]);
+    return result[0];
   }).catch(function (error) {
     dispatchError = error;
     return [];
@@ -1961,7 +1905,7 @@
     rebuildChannels();
     selectTab('live', true);
     if (!channels.length) {
-      message('A tévészerver nem érhető el. Az újrapróbáláshoz válaszd az Élő TV menüt.');
+      message('Nem érhető el SWEET.TV-csatorna. Az újrapróbáláshoz válaszd az Élő TV menüt.');
       focus($('live-tab'));
     }
     resumeApp();
