@@ -51,7 +51,7 @@ def publish(destination, sequence, data):
 
 
 def wait_for_display(destination, sequence):
-    # The renderer acknowledges a completed dissolve or a decode failure.
+    # The renderer acknowledges a completed dissolve or a rejected image.
     # watch.py stops both processes if the handoff stalls for 75 seconds.
     while True:
         try:
@@ -95,16 +95,18 @@ def feed(config, destination, once=False):
     sequence = 0
     displayed = None
     last_url = None
-    while True:
+    while images:
         random.shuffle(images)
         if len(images) > 1 and images[0] == last_url:
             images[0], images[-1] = images[-1], images[0]
+        remaining = []
         for url in images:
             try:
                 data = fetch(url)
                 if not data.startswith((b'\xff\xd8\xff', b'\x89PNG\r\n\x1a\n')):
                     raise ValueError('not an image')
             except Exception as error:
+                remaining.append(url)
                 print('Photo skipped:', type(error).__name__)
                 time.sleep(3)
                 continue
@@ -114,13 +116,14 @@ def feed(config, destination, once=False):
             if once:
                 return
             if wait_for_display(destination, sequence):
+                remaining.append(url)
                 if displayed is not None:
                     os.unlink(destination + '-' + str(displayed))
                 displayed, last_url = sequence, url
             else:
                 os.unlink(destination + '-' + str(sequence))
-                print('Photo skipped: decode error')
-                time.sleep(1)
+                print('Photo skipped: not landscape or unreadable')
+        images = remaining
 
 
 if __name__ == '__main__':

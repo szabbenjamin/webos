@@ -79,7 +79,15 @@ WebOSWindow {
             }
 
             onStatusChanged: {
-                if (status === Image.Ready) viewer.advance()
+                if (status === Image.Ready) {
+                    if (paintedWidth > paintedHeight && paintedHeight > 0) {
+                        viewer.advance()
+                    } else {
+                        // Clear the hidden layer before the hold timer can reveal it.
+                        source = ""
+                        viewer.acknowledge(-viewer.sequence)
+                    }
+                }
                 if (status === Image.Error) viewer.acknowledge(-viewer.sequence)
             }
 

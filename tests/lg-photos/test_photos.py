@@ -138,6 +138,7 @@ class PhotoTest(unittest.TestCase):
                 if sequence == 4:
                     self.assertFalse(Path(folder, 'current-1').exists())
                     self.assertTrue(Path(folder, 'current-3').exists())
+                if sequence == 5:
                     raise EndOfShow()
                 return True
 
@@ -148,12 +149,23 @@ class PhotoTest(unittest.TestCase):
                 with self.assertRaises(EndOfShow):
                     feed(config, str(marker))
             self.assertEqual(frames[:3], [b'c.jpg', b'b.jpg', b'a.jpg'])
-            self.assertNotEqual(frames[2], frames[3])
+            self.assertEqual(frames[3:], [b'c.jpg', b'a.jpg'])  # Rejected b.jpg stays out of the rotation.
             Path(folder, 'current.ack').touch()
             Path(folder, 'current.part').touch()
             Path(folder, 'watch.log').touch()
             clear(str(marker))
             self.assertEqual(os.listdir(folder), ['watch.log'])
+
+    def test_no_landscapes_ends_feed(self):
+        config = dict(url='https://test.invalid/', username='test', password='test')
+        listing = b'<multistatus xmlns="DAV:"><response><href>a.png</href></response></multistatus>'
+        with TemporaryDirectory() as folder, patch('photos.build_opener') as opener, \
+                patch('photos.wait_for_display', return_value=False) as display:
+            opener.return_value.open.side_effect = [io.BytesIO(listing), io.BytesIO(b'\x89PNG\r\n\x1a\n')]
+            marker = str(Path(folder, 'current'))
+            feed(config, marker)
+            display.assert_called_once_with(marker, 1)
+            self.assertFalse(Path(folder, 'current-1').exists())
 
     def test_dav_scope(self):
         base = 'https://test.invalid/My%20photos/'

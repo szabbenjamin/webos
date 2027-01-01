@@ -45,7 +45,7 @@ def test_renderer(directory):
             }
             if (p.paintedWidth * p.scale < viewer.width + 2 * Math.abs(p.x) - 0.01 ||
                 p.paintedHeight * p.scale < viewer.height + 2 * Math.abs(p.y) - 0.01 ||
-                (viewer.sequence > 1 && layers.itemAt(1 - viewer.front).opacity !== 1))
+                (viewer.sequence > 2 && layers.itemAt(1 - viewer.front).opacity !== 1))
                 viewer.failed = true
         }
     }
@@ -53,7 +53,7 @@ def test_renderer(directory):
         if (number > 0) {
             var p = layers.itemAt(front)
             if (failed || samples < 2 || (firstX === p.x && firstY === p.y) ||
-                (p.paintedWidth > p.paintedHeight) !== (number === 3))
+                p.paintedWidth <= p.paintedHeight)
                 number = -999
             samples = 0
         }
@@ -65,8 +65,10 @@ def test_renderer(directory):
                XDG_RUNTIME_DIR='/tmp/xdg', APP_ID='hu.winben.photos.test')
     viewer = subprocess.Popen(['qml-runner', '--main', 'file://' + path], env=env)
     try:
-        for index, data in enumerate([ppm(30, 60, b'ABC'), b'broken',
-                                      ppm(96, 54, b'DEF'), ppm(40, 50, b'GHI')], 1):
+        frames = [ppm(30, 60, b'ABC'), ppm(80, 60, b'ABC'), b'broken',
+                  ppm(50, 50, b'GHI'), ppm(96, 54, b'DEF'),
+                  ppm(40, 50, b'GHI'), ppm(90, 60, b'JKL')]
+        for index, data in enumerate(frames, 1):
             publish(marker, index, data)
             for unused in range(100):
                 assert viewer.poll() is None
@@ -74,12 +76,12 @@ def test_renderer(directory):
                     with open(marker + '.ack') as result:
                         value = result.read()
                     assert value != '-999', 'invalid geometry, motion or dissolve'
-                    if value == str(-2 if index == 2 else index):
+                    if value == str(index if index in (2, 5, 7) else -index):
                         break
                 time.sleep(.1)
             else:
                 raise AssertionError('no acknowledgement for frame %d' % index)
-        print('Renderer OK: portrait, decode failure, landscape, portrait')
+        print('Renderer OK: only landscapes shown, portrait, square and broken frames skipped')
     finally:
         if viewer.poll() is None:
             viewer.terminate()
